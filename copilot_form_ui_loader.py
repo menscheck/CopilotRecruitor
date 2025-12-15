@@ -196,6 +196,9 @@ class CopilotFormUI(QtWidgets.QWidget):
             if self.recBtn:
                 self.recBtn.setMinimumSize(94, 40)
                 f = self.recBtn.font(); f.setPointSize(12); self.recBtn.setFont(f)
+            if self.generateBtn:
+                self.generateBtn.setMinimumSize(94, 40)
+                fg = self.generateBtn.font(); fg.setPointSize(12); self.generateBtn.setFont(fg)
         except Exception:
             pass
 
@@ -274,8 +277,18 @@ class CopilotFormUI(QtWidgets.QWidget):
 
         # populate table placeholder data
         if self.tableWidget:
+            try:
+                # disable in-place editing for the main table; delegate handles checkbox interaction
+                self.tableWidget.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+            except Exception:
+                pass
             for r in range(self.tableWidget.rowCount()):
                 item0 = QtWidgets.QTableWidgetItem()
+                # make checkbox item user-checkable so delegate and model updates work
+                try:
+                    item0.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                except Exception:
+                    pass
                 item0.setCheckState(QtCore.Qt.Unchecked)
                 # preserve the original ordering index so moved items can be reinserted
                 try:
@@ -284,7 +297,14 @@ class CopilotFormUI(QtWidgets.QWidget):
                     pass
                 item0.setTextAlignment(QtCore.Qt.AlignCenter)
                 self.tableWidget.setItem(r, 0, item0)
-                self.tableWidget.setItem(r, 1, QtWidgets.QTableWidgetItem('追問'))
+                try:
+                    idx0 = self.tableWidget.model().index(r, 0)
+                    self.tableWidget.model().setData(idx0, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
+                except Exception:
+                    pass
+                item1 = QtWidgets.QTableWidgetItem('追問')
+                item1.setFlags(item1.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
+                self.tableWidget.setItem(r, 1, item1)
                 # use a wrapping item for potentially long question text
                 item2 = QtWidgets.QTableWidgetItem(f'範例題目 {r+1} — 這是一個測試的長文字範例，用來示範換行顯示。如果題目內容很多，應該會自動換行顯示多行。')
                 item2.setFlags(item2.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
@@ -411,6 +431,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                             return
                         if item.checkState() != QtCore.Qt.Checked:
                             return
+
                         # capture row data
                         row = item.row()
                         # preserve original index (if present) so we can restore ordering later
@@ -424,34 +445,63 @@ class CopilotFormUI(QtWidgets.QWidget):
                         q_item = self.tableWidget.item(row, 2)
                         typ_text = typ_item.text() if typ_item is not None else ''
                         q_text = q_item.text() if q_item is not None else ''
-                        # remove from top table (block signals while modifying)
-                        self.tableWidget.blockSignals(True)
+
+                        # force model to reflect checked state and repaint so user sees the check
                         try:
-                            self.tableWidget.removeRow(row)
-                        finally:
-                            self.tableWidget.blockSignals(False)
-                        # append to pickedTable
-                        if getattr(self, 'pickedTable', None) is not None:
-                            r2 = self.pickedTable.rowCount()
-                            self.pickedTable.insertRow(r2)
-                            # first column: checkbox (checked) so user can uncheck to move back
-                            i0 = QtWidgets.QTableWidgetItem()
-                            i0.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
-                            i0.setCheckState(QtCore.Qt.Checked)
-                            # store original index so we can reinsert in the same order
+                            idx0 = self.tableWidget.model().index(row, 0)
+                            self.tableWidget.model().setData(idx0, QtCore.Qt.Checked, QtCore.Qt.CheckStateRole)
+                            self.tableWidget.viewport().update()
+                        except Exception:
+                            pass
+
+                        # delay actual row removal/move slightly so the painted checkmark is visible
+                        def _do_move():
                             try:
-                                i0.setData(QtCore.Qt.UserRole, orig_index)
+                                # remove from top table (block signals while modifying)
+                                self.tableWidget.blockSignals(True)
+                                try:
+                                    self.tableWidget.removeRow(row)
+                                finally:
+                                    self.tableWidget.blockSignals(False)
+
+                                # append to pickedTable
+                                if getattr(self, 'pickedTable', None) is not None:
+                                    r2 = self.pickedTable.rowCount()
+                                    self.pickedTable.insertRow(r2)
+                                    # first column: checkbox (checked) so user can uncheck to move back
+                                    i0 = QtWidgets.QTableWidgetItem()
+                                    try:
+                                        i0.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                                    except Exception:
+                                        pass
+                                    # bottom table should show unchecked initially
+                                    i0.setCheckState(QtCore.Qt.Unchecked)
+                                    # store original index so we can reinsert in the same order
+                                    try:
+                                        i0.setData(QtCore.Qt.UserRole, orig_index)
+                                    except Exception:
+                                        pass
+                                    self.pickedTable.setItem(r2, 0, i0)
+                                    try:
+                                        idx_p = self.pickedTable.model().index(r2, 0)
+                                        self.pickedTable.model().setData(idx_p, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
+                                        self.pickedTable.viewport().update()
+                                    except Exception:
+                                        pass
+                                    item1_p = QtWidgets.QTableWidgetItem(typ_text)
+                                    item1_p.setFlags(item1_p.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
+                                    self.pickedTable.setItem(r2, 1, item1_p)
+                                    it2 = QtWidgets.QTableWidgetItem(q_text)
+                                    it2.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                                    self.pickedTable.setItem(r2, 2, it2)
+                                    try:
+                                        self.pickedTable.resizeRowsToContents()
+                                    except Exception:
+                                        pass
                             except Exception:
                                 pass
-                            self.pickedTable.setItem(r2, 0, i0)
-                            self.pickedTable.setItem(r2, 1, QtWidgets.QTableWidgetItem(typ_text))
-                            it2 = QtWidgets.QTableWidgetItem(q_text)
-                            it2.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
-                            self.pickedTable.setItem(r2, 2, it2)
-                            try:
-                                self.pickedTable.resizeRowsToContents()
-                            except Exception:
-                                pass
+
+                        QtCore.QTimer.singleShot(80, _do_move)
                     except Exception:
                         pass
 
@@ -460,147 +510,160 @@ class CopilotFormUI(QtWidgets.QWidget):
                 pass
 
             # if pickedTable exists, set delegate for its checkbox column and handle uncheck -> move back
-            try:
-                if getattr(self, 'pickedTable', None) is not None:
+            if getattr(self, 'pickedTable', None) is not None:
+                # apply checkbox delegate and size
+                self.pickedTable.setItemDelegateForColumn(0, self._checkbox_delegate)
+                pref_w = max(72, getattr(self._checkbox_delegate, '_size', 32) + 24)
+                self.pickedTable.setColumnWidth(0, pref_w)
+
+                def _move_picked_row_back(row):
+                    if not getattr(self, 'pickedTable', None):
+                        return
+                    typ_item = self.pickedTable.item(row, 1)
+                    q_item = self.pickedTable.item(row, 2)
+                    typ_text = typ_item.text() if typ_item is not None else ''
+                    q_text = q_item.text() if q_item is not None else ''
+                    chk = self.pickedTable.item(row, 0)
+                    orig_index = chk.data(QtCore.Qt.UserRole) if chk is not None else None
+
+                    # remove row safely
+                    self.pickedTable.blockSignals(True)
                     try:
-                        self.pickedTable.setItemDelegateForColumn(0, self._checkbox_delegate)
-                        pref_w = max(72, getattr(self._checkbox_delegate, '_size', 32) + 24)
-                        self.pickedTable.setColumnWidth(0, pref_w)
+                        self.pickedTable.removeRow(row)
+                    finally:
+                        self.pickedTable.blockSignals(False)
+
+                    # insert back to top table at original position (or append if not possible)
+                    if getattr(self, 'tableWidget', None) is None:
+                        return
+                    insert_at = None
+                    if orig_index is not None:
+                        for rr in range(self.tableWidget.rowCount()):
+                            itm = self.tableWidget.item(rr, 0)
+                            other_orig = itm.data(QtCore.Qt.UserRole) if itm is not None else None
+                            if other_orig is not None and other_orig > orig_index:
+                                insert_at = rr
+                                break
+                    if insert_at is None:
+                        insert_at = self.tableWidget.rowCount()
+
+                    self.tableWidget.insertRow(insert_at)
+                    i0_top = QtWidgets.QTableWidgetItem()
+                    i0_top.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                    i0_top.setCheckState(QtCore.Qt.Unchecked)
+                    # restore original index metadata if known
+                    if orig_index is not None:
+                        i0_top.setData(QtCore.Qt.UserRole, orig_index)
+                    else:
+                        i0_top.setData(QtCore.Qt.UserRole, insert_at)
+
+                    self.tableWidget.setItem(insert_at, 0, i0_top)
+                    item1_top = QtWidgets.QTableWidgetItem(typ_text)
+                    item1_top.setFlags(item1_top.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
+                    self.tableWidget.setItem(insert_at, 1, item1_top)
+                    it_top = QtWidgets.QTableWidgetItem(q_text)
+                    it_top.setFlags(it_top.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
+                    self.tableWidget.setItem(insert_at, 2, it_top)
+
+                    try:
+                        idx_top = self.tableWidget.model().index(insert_at, 0)
+                        self.tableWidget.model().setData(idx_top, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
+                        self.tableWidget.viewport().update()
                     except Exception:
                         pass
 
-                    def _on_picked_item_changed(item):
-                        # fallback itemChanged handler (keeps previous logic)
+                    # remove any fully-empty rows at the bottom of the top table
+                    try:
+                        def _is_row_empty(r):
+                            try:
+                                for c in range(self.tableWidget.columnCount()):
+                                    itm = self.tableWidget.item(r, c)
+                                    if itm is not None and itm.text().strip() != '':
+                                        return False
+                                return True
+                            except Exception:
+                                return False
+
+                        # remove trailing empty rows
                         try:
-                            if item is None or not getattr(self, 'pickedTable', None):
-                                return
-                            if item.column() != 0:
-                                return
-                            if item.checkState() == QtCore.Qt.Unchecked:
-                                # move back via helper
+                            while self.tableWidget.rowCount() > 0 and _is_row_empty(self.tableWidget.rowCount() - 1):
+                                self.tableWidget.removeRow(self.tableWidget.rowCount() - 1)
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+
+                def _on_picked_item_changed(item):
+                    if item is None or not getattr(self, 'pickedTable', None):
+                        return
+                    if item.column() != 0:
+                        return
+                    # when bottom checkbox is checked, show it then move back to top
+                    if item.checkState() == QtCore.Qt.Checked:
+                        try:
+                            m = self.pickedTable.model()
+                            r = item.row()
+                            idx = m.index(r, 0)
+                            m.setData(idx, QtCore.Qt.Checked, QtCore.Qt.CheckStateRole)
+                            self.pickedTable.viewport().update()
+                            QtCore.QTimer.singleShot(120, lambda rr=r: _move_picked_row_back(rr))
+                        except Exception:
+                            try:
                                 _move_picked_row_back(item.row())
-                        except Exception:
-                            pass
+                            except Exception:
+                                pass
 
+                try:
+                    self.pickedTable.itemChanged.connect(_on_picked_item_changed)
+                except Exception:
+                    pass
+
+                def _on_picked_model_changed(topLeft, bottomRight, roles=None):
                     try:
-                        self.pickedTable.itemChanged.connect(_on_picked_item_changed)
+                        model = topLeft.model()
+                        for r in range(topLeft.row(), bottomRight.row() + 1):
+                            idx = model.index(r, 0)
+                            state = model.data(idx, QtCore.Qt.CheckStateRole)
+                            if state == QtCore.Qt.Checked:
+                                try:
+                                    QtCore.QTimer.singleShot(120, lambda rr=r: _move_picked_row_back(rr))
+                                except Exception:
+                                    _move_picked_row_back(r)
                     except Exception:
                         pass
 
-                    # robust: listen to model.dataChanged so we catch CheckStateRole changes reliably
-                    try:
-                        def _on_picked_model_changed(topLeft, bottomRight, roles=None):
-                            try:
-                                model = topLeft.model()
-                                for r in range(topLeft.row(), bottomRight.row() + 1):
-                                    idx = model.index(r, 0)
-                                    state = model.data(idx, QtCore.Qt.CheckStateRole)
-                                    if state == QtCore.Qt.Unchecked:
-                                        _move_picked_row_back(r)
-                            except Exception:
-                                pass
+                try:
+                    m = self.pickedTable.model()
+                    m.dataChanged.connect(_on_picked_model_changed)
+                except Exception:
+                    pass
 
-                        # helper to move a pickedTable row back to top table
-                        def _move_picked_row_back(row):
-                            try:
-                                if not getattr(self, 'pickedTable', None):
-                                    return
-                                # retrieve text and original index stored on the checkbox item
-                                typ_item = self.pickedTable.item(row, 1)
-                                q_item = self.pickedTable.item(row, 2)
-                                typ_text = typ_item.text() if typ_item is not None else ''
-                                q_text = q_item.text() if q_item is not None else ''
-                                try:
-                                    chk = self.pickedTable.item(row, 0)
-                                    orig_index = chk.data(QtCore.Qt.UserRole) if chk is not None else None
-                                except Exception:
-                                    orig_index = None
-                                # remove row safely
-                                self.pickedTable.blockSignals(True)
-                                try:
-                                    self.pickedTable.removeRow(row)
-                                finally:
-                                    self.pickedTable.blockSignals(False)
-                                # insert back to top table at original position (or append if not possible)
-                                if getattr(self, 'tableWidget', None) is not None:
-                                    try:
-                                        insert_at = None
-                                        if orig_index is not None:
-                                            for rr in range(self.tableWidget.rowCount()):
-                                                try:
-                                                    itm = self.tableWidget.item(rr, 0)
-                                                    other_orig = itm.data(QtCore.Qt.UserRole) if itm is not None else None
-                                                except Exception:
-                                                    other_orig = None
-                                                if other_orig is not None and other_orig > orig_index:
-                                                    insert_at = rr
-                                                    break
-                                        if insert_at is None:
-                                            insert_at = self.tableWidget.rowCount()
-                                    except Exception:
-                                        insert_at = self.tableWidget.rowCount()
-
-                                    self.tableWidget.insertRow(insert_at)
-                                    i0_top = QtWidgets.QTableWidgetItem()
-                                    i0_top.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
-                                    i0_top.setCheckState(QtCore.Qt.Unchecked)
-                                    # restore original index metadata if known
-                                    try:
-                                        if orig_index is not None:
-                                            i0_top.setData(QtCore.Qt.UserRole, orig_index)
-                                        else:
-                                            i0_top.setData(QtCore.Qt.UserRole, insert_at)
-                                    except Exception:
-                                        pass
-                                    self.tableWidget.setItem(insert_at, 0, i0_top)
-                                    self.tableWidget.setItem(insert_at, 1, QtWidgets.QTableWidgetItem(typ_text))
-                                    it_top = QtWidgets.QTableWidgetItem(q_text)
-                                    it_top.setFlags(it_top.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
-                                    self.tableWidget.setItem(insert_at, 2, it_top)
-                                    try:
-                                        self.tableWidget.resizeRowsToContents()
-                                    except Exception:
-                                        pass
-                            except Exception:
-                                pass
-
-                        m = self.pickedTable.model()
+                def _on_picked_cell_clicked(row, col):
+                    if col != 0:
+                        return
+                    def _check_and_move():
                         try:
-                            m.dataChanged.connect(_on_picked_model_changed)
+                            m = self.pickedTable.model()
+                            idx = m.index(row, 0)
+                            cur = m.data(idx, QtCore.Qt.CheckStateRole)
+                            new = QtCore.Qt.Unchecked if cur == QtCore.Qt.Checked else QtCore.Qt.Checked
+                            m.setData(idx, new, QtCore.Qt.CheckStateRole)
+                            self.pickedTable.viewport().update()
+                            if new == QtCore.Qt.Checked:
+                                QtCore.QTimer.singleShot(120, lambda rr=row: _move_picked_row_back(rr))
                         except Exception:
-                            pass
-                    except Exception:
-                        pass
-                    # also handle clicks (some styles/platforms update checkstate after click)
-                    try:
-                        def _on_picked_cell_clicked(row, col):
-                            if col != 0:
-                                return
-                            # small delay to allow the widget/model to update the check state
-                            def _check_and_move():
-                                try:
-                                    itm = self.pickedTable.item(row, 0)
-                                    if itm is None:
-                                        return
-                                    # toggle check state proactively in case delegate/editor didn't
-                                    try:
-                                        cur = itm.checkState()
-                                        new = QtCore.Qt.Unchecked if cur == QtCore.Qt.Checked else QtCore.Qt.Checked
-                                        itm.setCheckState(new)
-                                    except Exception:
-                                        pass
-                                    if itm.checkState() == QtCore.Qt.Unchecked:
-                                        # delegate the move logic to the helper which preserves order
-                                        _move_picked_row_back(row)
-                                except Exception:
-                                    pass
-                            QtCore.QTimer.singleShot(80, _check_and_move)
+                            try:
+                                itm = self.pickedTable.item(row, 0)
+                                if itm is not None and itm.checkState() == QtCore.Qt.Checked:
+                                    _move_picked_row_back(row)
+                            except Exception:
+                                pass
+                    QtCore.QTimer.singleShot(40, _check_and_move)
 
-                        self.pickedTable.cellClicked.connect(_on_picked_cell_clicked)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+                try:
+                    self.pickedTable.cellClicked.connect(_on_picked_cell_clicked)
+                except Exception:
+                    pass
 
     def _toggle_rec(self):
         self.rec_on = not getattr(self, 'rec_on', False)
