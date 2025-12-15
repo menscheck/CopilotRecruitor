@@ -11,6 +11,10 @@ wheels/
 .env
 bak/
 Output/
+try/
+
 *.mp3
 *.wav
 
+# for authentication to google project 
+gen-lang-client.json
