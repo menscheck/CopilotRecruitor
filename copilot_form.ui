@@ -1,0 +1,200 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>CopilotForm</class>
+ <widget class="QWidget" name="CopilotForm">
+  <property name="geometry">
+        <rect>
+         <x>0</x>
+         <y>0</y>
+         <width>1000</width>
+         <height>620</height>
+        </rect>
+  </property>
+  <layout class="QVBoxLayout" name="verticalLayout">
+        <item>
+    <layout class="QHBoxLayout" name="topBarLayout">
+     <item>
+      <widget class="QLabel" name="titleLabel">
+       <property name="text">
+       <string>招募 COPIOT</string>
+       </property>
+       <property name="font">
+       <font>
+        <pointsize>16</pointsize>
+        <bold>true</bold>
+       </font>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <spacer name="horizontalSpacer">
+       <property name="orientation">
+       <enum>Qt::Horizontal</enum>
+       </property>
+       <property name="sizeType">
+       <enum>QSizePolicy::Expanding</enum>
+       </property>
+      </spacer>
+     </item>
+     <item>
+      <layout class="QVBoxLayout" name="scoreLayout">
+       <item>
+       <widget class="QLabel" name="scoreLabel">
+        <property name="text">
+         <string>SCORE</string>
+        </property>
+       </widget>
+       </item>
+       <item>
+       <widget class="QLabel" name="scoreValueLabel">
+        <property name="text">
+         <string>86</string>
+        </property>
+        <property name="alignment">
+         <set>Qt::AlignCenter</set>
+        </property>
+       </widget>
+       </item>
+      </layout>
+     </item>
+     <item>
+      <layout class="QHBoxLayout" name="approveLayout">
+       <item>
+       <widget class="QPushButton" name="passBtn">
+        <property name="text"><string>PASS</string></property>
+       </widget>
+       </item>
+       <item>
+       <widget class="QPushButton" name="rejectBtn">
+        <property name="text"><string>REJECT</string></property>
+       </widget>
+       </item>
+      </layout>
+     </item>
+     <item>
+      <widget class="QPushButton" name="recBtn">
+       <property name="text"><string>REC</string></property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QSplitter" name="mainSplitter">
+     <property name="orientation">
+      <enum>Qt::Horizontal</enum>
+     </property>
+     <widget class="QWidget" name="leftWebContainer">
+      <property name="sizePolicy">
+       <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+       <horStretch>0</horStretch>
+       <verStretch>0</verStretch>
+       </sizepolicy>
+      </property>
+      <layout class="QVBoxLayout" name="leftWebLayout">
+       <item>
+       <widget class="QWidget" name="webWrapper">
+        <layout class="QVBoxLayout" name="webWrapperLayout">
+         <item>
+          <widget class="QWebEngineView" name="webView">
+           <property name="sizePolicy">
+            <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+             <horStretch>0</horStretch>
+             <verStretch>0</verStretch>
+            </sizepolicy>
+           </property>
+           <property name="minimumSize">
+            <size>
+             <width>260</width>
+             <height>0</height>
+            </size>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </widget>
+       </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="midContainer">
+      <layout class="QVBoxLayout" name="midColumnLayout">
+       <item>
+       <widget class="QLabel" name="questionsLabel"><property name="text"><string>問題</string></property></widget>
+       </item>
+       <item>
+       <widget class="QTableWidget" name="tableWidget">
+        <property name="columnCount"><number>3</number></property>
+        <property name="rowCount"><number>8</number></property>
+        <property name="minimumSize">
+         <size>
+          <width>320</width>
+          <height>0</height>
+         </size>
+        </property>
+        <property name="font">
+         <font>
+          <pointsize>14</pointsize>
+         </font>
+        </property>
+        <column>
+         <property name="text"><string>完成</string></property>
+        </column>
+        <column>
+         <property name="text"><string>類型</string></property>
+        </column>
+        <column>
+         <property name="text"><string>題目</string></property>
+        </column>
+       </widget>
+       </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="rightContainer">
+      <layout class="QVBoxLayout" name="rightColumnLayout">
+       <item>
+       <widget class="QLabel" name="timeLabel"><property name="text"><string>00:07:18</string></property></widget>
+       </item>
+       <item>
+       <widget class="QGroupBox" name="timelineGroupBox"><property name="title"><string>重點整理
+定時自動條列會談紀錄 (TIME SCALE)</string></property>
+        <property name="minimumSize">
+         <size>
+          <width>320</width>
+          <height>0</height>
+         </size>
+        </property>
+        <layout class="QVBoxLayout" name="timelineLayout">
+         <item>
+          <widget class="QTextEdit" name="timelineTextEdit"/>
+         </item>
+        </layout>
+       </widget>
+       </item>
+       <item>
+       <widget class="QGroupBox" name="extQGroupBox"><property name="title"><string>延伸問題條列
+(依照最近一個問題)</string></property>
+        <layout class="QVBoxLayout" name="extQLayout">
+         <item>
+          <widget class="QTextEdit" name="extTextEdit"/>
+         </item>
+        </layout>
+       </widget>
+       </item>
+       <item>
+       <layout class="QHBoxLayout" name="generateLayout">
+        <item>
+         <spacer name="generateSpacer"><property name="orientation"><enum>Qt::Horizontal</enum></property></spacer>
+        </item>
+        <item>
+         <widget class="QPushButton" name="generateBtn"><property name="text"><string>生成</string></property></widget>
+        </item>
+       </layout>
+       </item>
+      </layout>
+     </widget>
+    </widget>
+        </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>
