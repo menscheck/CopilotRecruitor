@@ -11,19 +11,38 @@
         </rect>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
-        <item>
-    <layout class="QHBoxLayout" name="topBarLayout">
+      <item>
+          <widget class="QWidget" name="topBarWidget">
+           <property name="minimumSize">
+               <size>
+                <width>0</width>
+                <height>72</height>
+               </size>
+           </property>
+           <property name="maximumSize">
+               <size>
+                <width>16777215</width>
+                <height>72</height>
+               </size>
+           </property>
+           <property name="sizePolicy">
+               <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+                <horStretch>0</horStretch>
+                <verStretch>0</verStretch>
+               </sizepolicy>
+           </property>
+           <layout class="QHBoxLayout" name="topBarLayout">
      <item>
       <widget class="QLabel" name="titleLabel">
        <property name="text">
        <string>招募 COPIOT</string>
        </property>
-       <property name="font">
-       <font>
-        <pointsize>16</pointsize>
-        <bold>true</bold>
-       </font>
-       </property>
+        <property name="font">
+        <font>
+         <pointsize>24</pointsize>
+         <bold>true</bold>
+        </font>
+        </property>
       </widget>
      </item>
      <item>
@@ -36,47 +55,143 @@
        </property>
       </spacer>
      </item>
-     <item>
-      <layout class="QVBoxLayout" name="scoreLayout">
+    <item>
+     <widget class="QFrame" name="scoreFrame">
+      <property name="frameShape">
+       <enum>QFrame::StyledPanel</enum>
+      </property>
+      <property name="frameShadow">
+       <enum>QFrame::Raised</enum>
+      </property>
+      <layout class="QHBoxLayout" name="scoreFrameLayout">
        <item>
-       <widget class="QLabel" name="scoreLabel">
-        <property name="text">
-         <string>SCORE</string>
-        </property>
-       </widget>
+        <widget class="QLabel" name="scoreStaticLabel">
+      <property name="text">
+       <string>Score :</string>
+      </property>
+      <property name="font">
+       <font>
+        <pointsize>16</pointsize>
+        <bold>true</bold>
+       </font>
+      </property>
+        </widget>
        </item>
        <item>
-       <widget class="QLabel" name="scoreValueLabel">
-        <property name="text">
-         <string>86</string>
-        </property>
-        <property name="alignment">
-         <set>Qt::AlignCenter</set>
-        </property>
-       </widget>
+        <widget class="QLabel" name="scoreValueLabel">
+      <property name="text">
+       <string>86</string>
+      </property>
+      <property name="alignment">
+       <set>Qt::AlignCenter</set>
+      </property>
+      <property name="font">
+       <font>
+        <pointsize>24</pointsize>
+        <bold>true</bold>
+       </font>
+      </property>
+        </widget>
        </item>
       </layout>
-     </item>
-     <item>
-      <layout class="QHBoxLayout" name="approveLayout">
+     </widget>
+    </item>
+    <item>
+     <widget class="QFrame" name="controlFrame">
+      <property name="frameShape">
+       <enum>QFrame::StyledPanel</enum>
+      </property>
+      <property name="frameShadow">
+       <enum>QFrame::Raised</enum>
+      </property>
+      <layout class="QHBoxLayout" name="controlLayout">
        <item>
-       <widget class="QPushButton" name="passBtn">
+        <widget class="QPushButton" name="passBtn">
         <property name="text"><string>PASS</string></property>
-       </widget>
+        <property name="font">
+         <font>
+          <pointsize>24</pointsize>
+         </font>
+        </property>
+         <property name="minimumSize">
+          <size>
+           <width>94</width>
+           <height>40</height>
+          </size>
+         </property>
+        <property name="font">
+         <font>
+          <pointsize>12</pointsize>
+         </font>
+        </property>
+        </widget>
        </item>
        <item>
-       <widget class="QPushButton" name="rejectBtn">
+        <widget class="QPushButton" name="rejectBtn">
         <property name="text"><string>REJECT</string></property>
-       </widget>
+        <property name="font">
+         <font>
+          <pointsize>24</pointsize>
+         </font>
+        </property>
+        <property name="minimumSize">
+         <size>
+          <width>94</width>
+          <height>40</height>
+         </size>
+        </property>
+        <property name="font">
+         <font>
+          <pointsize>12</pointsize>
+         </font>
+        </property>
+        </widget>
        </item>
+       <item>
+        <widget class="QPushButton" name="recBtn">
+        <property name="text"><string>REC</string></property>
+        <property name="font">
+         <font>
+          <pointsize>24</pointsize>
+         </font>
+        </property>
+        <property name="minimumSize">
+         <size>
+          <width>94</width>
+          <height>40</height>
+         </size>
+        </property>
+        <property name="font">
+         <font>
+          <pointsize>12</pointsize>
+         </font>
+        </property>
+        </widget>
+       </item>
+    <item>
+         <widget class="QLCDNumber" name="recTimeDisplay">
+     <property name="minimumSize">
+      <size>
+       <width>144</width>
+       <height>44</height>
+      </size>
+     </property>
+      <property name="digitCount">
+       <number>8</number>
+      </property>
+      <property name="segmentStyle">
+       <enum>QLCDNumber::Filled</enum>
+      </property>
+      <property name="frameShape">
+       <enum>QFrame::NoFrame</enum>
+      </property>
+     </widget>
+    </item>
       </layout>
-     </item>
-     <item>
-      <widget class="QPushButton" name="recBtn">
-       <property name="text"><string>REC</string></property>
-      </widget>
-     </item>
-    </layout>
+     </widget>
+    </item>
+      </layout>
+    </widget>
    </item>
    <item>
     <widget class="QSplitter" name="mainSplitter">
@@ -118,9 +233,6 @@
      <widget class="QWidget" name="midContainer">
       <layout class="QVBoxLayout" name="midColumnLayout">
        <item>
-       <widget class="QLabel" name="questionsLabel"><property name="text"><string>問題</string></property></widget>
-       </item>
-       <item>
        <widget class="QTableWidget" name="tableWidget">
         <property name="columnCount"><number>3</number></property>
         <property name="rowCount"><number>8</number></property>
@@ -148,14 +260,16 @@
        </item>
       </layout>
      </widget>
-     <widget class="QWidget" name="rightContainer">
-      <layout class="QVBoxLayout" name="rightColumnLayout">
+    <widget class="QWidget" name="rightContainer">
+     <layout class="QVBoxLayout" name="rightColumnLayout">
        <item>
-       <widget class="QLabel" name="timeLabel"><property name="text"><string>00:07:18</string></property></widget>
-       </item>
-       <item>
-       <widget class="QGroupBox" name="timelineGroupBox"><property name="title"><string>重點整理
-定時自動條列會談紀錄 (TIME SCALE)</string></property>
+    <widget class="QGroupBox" name="timelineGroupBox">
+     <property name="font">
+      <font>
+       <pointsize>16</pointsize>
+      </font>
+     </property>
+     <property name="title"><string>重點整理(定時自動條列會談紀錄)</string></property>
         <property name="minimumSize">
          <size>
           <width>320</width>
@@ -170,8 +284,13 @@
        </widget>
        </item>
        <item>
-       <widget class="QGroupBox" name="extQGroupBox"><property name="title"><string>延伸問題條列
-(依照最近一個問題)</string></property>
+           <widget class="QGroupBox" name="extQGroupBox">
+      <property name="font">
+       <font>
+        <pointsize>16</pointsize>
+       </font>
+      </property>
+      <property name="title"><string>延伸問題條列(依照最近一個問題)</string></property>
         <layout class="QVBoxLayout" name="extQLayout">
          <item>
           <widget class="QTextEdit" name="extTextEdit"/>

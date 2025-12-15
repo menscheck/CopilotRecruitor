@@ -1,4 +1,4 @@
-from PySide6 import QtWidgets, QtCore, QtUiTools, QtWebEngineWidgets
+from PySide6 import QtWidgets, QtCore, QtUiTools, QtWebEngineWidgets, QtGui
 import os
 
 UI_PATH = os.path.join(os.path.dirname(__file__), 'copilot_form.ui')
@@ -25,9 +25,179 @@ class CopilotFormUI(QtWidgets.QWidget):
         self.recBtn = self.findChild(QtWidgets.QPushButton, 'recBtn')
         self.generateBtn = self.findChild(QtWidgets.QPushButton, 'generateBtn')
         self.tableWidget = self.findChild(QtWidgets.QTableWidget, 'tableWidget')
+
+        # Delegate for larger centered checkboxes in the first column
+        class CenteredCheckBoxDelegate(QtWidgets.QStyledItemDelegate):
+            def __init__(self, parent=None, size=24):
+                super().__init__(parent)
+                self._size = size
+
+            def paint(self, painter, option, index):
+                # custom draw centered checkbox using a pixmap so the internal checkmark
+                # scales exactly to the box and never overflows the cell
+                value = index.data(QtCore.Qt.CheckStateRole)
+                checked = (value == QtCore.Qt.Checked)
+
+                r = option.rect
+                pad = 6
+                max_w = max(8, r.width() - pad)
+                max_h = max(8, r.height() - pad)
+                s = int(min(self._size, max_w, max_h))
+
+                cx = r.center().x() - s // 2
+                cy = r.center().y() - s // 2
+
+                pix = QtGui.QPixmap(s, s)
+                pix.fill(QtCore.Qt.transparent)
+                p = QtGui.QPainter(pix)
+                p.setRenderHint(QtGui.QPainter.Antialiasing)
+
+                # draw outer box (white fill, subtle border)
+                box_rect = QtCore.QRectF(1.0, 1.0, max(1, s - 2), max(1, s - 2))
+                pen = QtGui.QPen(QtGui.QColor('#2c3e50'))
+                pen.setWidth(max(1, s // 12))
+                p.setPen(pen)
+                p.setBrush(QtGui.QBrush(QtGui.QColor('#ffffff')))
+                radius = max(1.0, s * 0.12)
+                p.drawRoundedRect(box_rect, radius, radius)
+
+                if checked:
+                    # draw check mark scaled to the box
+                    pen2 = QtGui.QPen(QtGui.QColor('#1565c0'))
+                    pen2.setWidth(max(1, s // 8))
+                    pen2.setCapStyle(QtCore.Qt.RoundCap)
+                    pen2.setJoinStyle(QtCore.Qt.RoundJoin)
+                    p.setPen(pen2)
+                    path = QtGui.QPainterPath()
+                    path.moveTo(s * 0.22, s * 0.52)
+                    path.lineTo(s * 0.45, s * 0.75)
+                    path.lineTo(s * 0.82, s * 0.28)
+                    p.drawPath(path)
+
+                p.end()
+
+                painter.save()
+                painter.drawPixmap(cx, cy, pix)
+                painter.restore()
+
+            def editorEvent(self, event, model, option, index):
+                # toggle check state on click only when click is inside the checkbox rect
+                if event.type() == QtCore.QEvent.MouseButtonRelease:
+                    r = option.rect
+                    pad = 6
+                    max_w = max(8, r.width() - pad)
+                    max_h = max(8, r.height() - pad)
+                    s = min(self._size, max_w, max_h)
+                    click_rect = QtCore.QRect(r.center().x() - s // 2, r.center().y() - s // 2, s, s)
+                    # use event.position() when available (QMouseEvent.pos() is deprecated)
+                    try:
+                        pt = event.position().toPoint() if hasattr(event, 'position') else event.pos()
+                    except Exception:
+                        pt = event.pos()
+                    if click_rect.contains(pt):
+                        cur = index.data(QtCore.Qt.CheckStateRole)
+                        new = QtCore.Qt.Unchecked if cur == QtCore.Qt.Checked else QtCore.Qt.Checked
+                        return model.setData(index, new, QtCore.Qt.CheckStateRole)
+                return False
+
+        # make checkbox visibly larger by default
+        self._checkbox_delegate = CenteredCheckBoxDelegate(self, size=32)
         self.aiTextEdit = self.findChild(QtWidgets.QTextEdit, 'aiTextEdit')
         self.timelineTextEdit = self.findChild(QtWidgets.QTextEdit, 'timelineTextEdit')
         self.extTextEdit = self.findChild(QtWidgets.QTextEdit, 'extTextEdit')
+        # emphasize score value label: bold + noticeable color
+        try:
+            self.scoreValueLabel = self.findChild(QtWidgets.QLabel, 'scoreValueLabel')
+            if getattr(self, 'scoreValueLabel', None) is not None:
+                f = self.scoreValueLabel.font()
+                f.setBold(True)
+                try:
+                    # keep existing point size if set, otherwise set to 24
+                    if f.pointSize() <= 0:
+                        f.setPointSize(24)
+                except Exception:
+                    f.setPointSize(24)
+                self.scoreValueLabel.setFont(f)
+                # noticeable color (red)
+                try:
+                    self.scoreValueLabel.setStyleSheet('color: #d32f2f;')
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        # replace the top-left title text with a logo image if available
+        try:
+            title_label = self.findChild(QtWidgets.QLabel, 'titleLabel')
+            if title_label is not None:
+                # look for common logo file names next to this script
+                candidates = ['copilot_logo.png', 'logo.png', os.path.join('assets', 'logo.png'), os.path.join('resources', 'logo.png')]
+                found = None
+                base = os.path.dirname(__file__)
+                for c in candidates:
+                    p = os.path.join(base, c)
+                    if os.path.exists(p):
+                        found = p
+                        break
+                if found:
+                    pix = QtGui.QPixmap(found)
+                    if not pix.isNull():
+                        # attempt to scale to (almost) full top bar height with small padding
+                        try:
+                            top = self.findChild(QtWidgets.QWidget, 'topBarWidget')
+                            target_h = 64
+                            if top is not None:
+                                th = top.maximumHeight() if top.maximumHeight() > 0 else top.height()
+                                if th and th > 32:
+                                    # use most of the available height (smaller padding)
+                                    target_h = max(24, th - 8)
+                            # allow upscaling so logo can occupy most of the top bar
+                            # use almost full top bar height (small padding)
+                            # target_h may exceed native pixmap height to enlarge
+                            scaled = pix.scaledToHeight(target_h, QtCore.Qt.SmoothTransformation)
+                            title_label.setPixmap(scaled)
+                            # allow the label to scale contents if layout changes and increase max height
+                            title_label.setScaledContents(True)
+                            title_label.setMaximumHeight(target_h + 8)
+                            title_label.setMinimumHeight(max(24, target_h - 2))
+                            title_label.setAlignment(QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft)
+                            title_label.setText('')
+                        except Exception:
+                            title_label.setPixmap(pix)
+                else:
+                    # no logo file found; keep existing text
+                    pass
+        except Exception:
+            pass
+        # digital time display (QLCDNumber) next to REC
+        try:
+            self.recDisplay = self.findChild(QtWidgets.QLCDNumber, 'recTimeDisplay')
+        except Exception:
+            self.recDisplay = None
+        # ensure default display reads 00:00:00
+        try:
+            if getattr(self, 'recDisplay', None) is not None:
+                self.recDisplay.display('00:00:00')
+                # default (stopped) color: gray
+                try:
+                    self.recDisplay.setStyleSheet('QLCDNumber { color: #777777; background: transparent; }')
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        # enforce larger button sizes if UI didn't set them
+        try:
+            if self.passBtn:
+                self.passBtn.setMinimumSize(94, 40)
+                f = self.passBtn.font(); f.setPointSize(12); self.passBtn.setFont(f)
+            if self.rejectBtn:
+                self.rejectBtn.setMinimumSize(94, 40)
+                f = self.rejectBtn.font(); f.setPointSize(12); self.rejectBtn.setFont(f)
+            if self.recBtn:
+                self.recBtn.setMinimumSize(94, 40)
+                f = self.recBtn.font(); f.setPointSize(12); self.recBtn.setFont(f)
+        except Exception:
+            pass
 
         # find embedded web view (left column)
         try:
@@ -47,23 +217,72 @@ class CopilotFormUI(QtWidgets.QWidget):
             header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
             header.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
             header.setStretchLastSection(True)
+            # make table header labels more prominent
+            try:
+                hf = header.font()
+                hf.setPointSize(16)
+                header.setFont(hf)
+                # light blue background for header sections
+                header.setStyleSheet('QHeaderView::section { background-color: #d6eaf8; }')
+            except Exception:
+                pass
+            except Exception:
+                pass
 
         # wire basic interactions
         if self.passBtn:
-            self.passBtn.clicked.connect(lambda: QtWidgets.QMessageBox.information(self, '決定', '已標記為 PASS'))
+            self.passBtn.clicked.connect(lambda: None)
         if self.rejectBtn:
-            self.rejectBtn.clicked.connect(lambda: QtWidgets.QMessageBox.information(self, '決定', '已標記為 REJECT'))
+            self.rejectBtn.clicked.connect(lambda: None)
         if self.recBtn:
-            self.rec_on = True
+            # create simple circular icons for REC on/off
+            try:
+                def _make_circle_icon(color, diameter=16):
+                    pix = QtGui.QPixmap(diameter, diameter)
+                    pix.fill(QtCore.Qt.transparent)
+                    p = QtGui.QPainter(pix)
+                    p.setRenderHint(QtGui.QPainter.Antialiasing)
+                    brush = QtGui.QBrush(QtGui.QColor(color))
+                    p.setBrush(brush)
+                    pen = QtGui.QPen(QtGui.QColor('#222222'))
+                    pen.setWidth(1)
+                    p.setPen(pen)
+                    margin = 2
+                    p.drawEllipse(margin, margin, diameter - margin*2, diameter - margin*2)
+                    p.end()
+                    return QtGui.QIcon(pix)
+
+                self._rec_icon_on = _make_circle_icon('#d32f2f', 24)
+                self._rec_icon_off = _make_circle_icon('#777777', 24)
+                self.recBtn.setIcon(self._rec_icon_off)
+                self.recBtn.setIconSize(QtCore.QSize(24, 24))
+            except Exception:
+                self._rec_icon_on = None
+                self._rec_icon_off = None
+            self.rec_on = False
             self.recBtn.clicked.connect(self._toggle_rec)
+            # setup rec timer (1s) to update recTimeLabel
+            try:
+                self._rec_elapsed = 0
+                self._rec_update_timer = QtCore.QTimer(self)
+                self._rec_update_timer.setInterval(1000)
+                self._rec_update_timer.timeout.connect(self._update_rec_time)
+            except Exception:
+                self._rec_update_timer = None
         if self.generateBtn:
-            self.generateBtn.clicked.connect(lambda: QtWidgets.QMessageBox.information(self, '生成', '已生成摘要。'))
+            self.generateBtn.clicked.connect(lambda: None)
 
         # populate table placeholder data
         if self.tableWidget:
             for r in range(self.tableWidget.rowCount()):
                 item0 = QtWidgets.QTableWidgetItem()
                 item0.setCheckState(QtCore.Qt.Unchecked)
+                # preserve the original ordering index so moved items can be reinserted
+                try:
+                    item0.setData(QtCore.Qt.UserRole, r)
+                except Exception:
+                    pass
+                item0.setTextAlignment(QtCore.Qt.AlignCenter)
                 self.tableWidget.setItem(r, 0, item0)
                 self.tableWidget.setItem(r, 1, QtWidgets.QTableWidgetItem('追問'))
                 # use a wrapping item for potentially long question text
@@ -89,6 +308,35 @@ class CopilotFormUI(QtWidgets.QWidget):
                 model.rowsRemoved.connect(lambda *args: self.tableWidget.resizeRowsToContents())
             except Exception:
                 pass
+            # apply centered large checkbox delegate for column 0 and widen the column
+            try:
+                self.tableWidget.setItemDelegateForColumn(0, self._checkbox_delegate)
+                # adjust column width to fit the checkbox comfortably
+                try:
+                    preferred_col_w = max(72, getattr(self._checkbox_delegate, '_size', 32) + 24)
+                    self.tableWidget.setColumnWidth(0, preferred_col_w)
+                except Exception:
+                    self.tableWidget.setColumnWidth(0, 72)
+                # ensure row height is at least checkbox size + padding so checkbox won't overflow
+                try:
+                    vh = self.tableWidget.verticalHeader()
+                    cur = vh.defaultSectionSize()
+                    min_row_h = max(cur, getattr(self._checkbox_delegate, '_size', 32) + 20)
+                    vh.setDefaultSectionSize(min_row_h)
+                    # apply to current rows as well
+                    for r in range(self.tableWidget.rowCount()):
+                        if self.tableWidget.rowHeight(r) < min_row_h:
+                            self.tableWidget.setRowHeight(r, min_row_h)
+                    try:
+                        # ensure viewport redraw
+                        self.tableWidget.viewport().update()
+                        self.tableWidget.updateGeometry()
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+            except Exception:
+                pass
             # timer to debounce resizeRowsToContents during window resize/maximize
             try:
                 self._row_resize_timer = QtCore.QTimer(self)
@@ -98,9 +346,315 @@ class CopilotFormUI(QtWidgets.QWidget):
             except Exception:
                 self._row_resize_timer = None
 
+            # create a second table below the main one to receive moved rows
+            try:
+                mid_container = self.findChild(QtWidgets.QWidget, 'midContainer')
+                if mid_container is not None:
+                    mid_layout = mid_container.layout()
+                    # create pickedTable
+                    self.pickedTable = QtWidgets.QTableWidget()
+                    self.pickedTable.setObjectName('pickedTable')
+                    self.pickedTable.setColumnCount(3)
+                    self.pickedTable.setHorizontalHeaderLabels([self.tableWidget.horizontalHeaderItem(i).text() if self.tableWidget.horizontalHeaderItem(i) is not None else '' for i in range(3)])
+                    self.pickedTable.setWordWrap(True)
+                    # do NOT enable in-place editors; keep NoEditTriggers so delegate.editorEvent handles clicks
+                    try:
+                        self.pickedTable.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+                    except Exception:
+                        pass
+                    self.pickedTable.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+                    # apply same header behavior for columns
+                    try:
+                        ph = self.pickedTable.horizontalHeader()
+                        ph.setSectionResizeMode(0, QtWidgets.QHeaderView.Fixed)
+                        ph.resizeSection(0, getattr(self._checkbox_delegate, '_size', 32) + 24)
+                        ph.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+                        ph.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
+                        try:
+                            # match header font and background to the top table
+                            phf = ph.font()
+                            phf.setPointSize(16)
+                            ph.setFont(phf)
+                            ph.setStyleSheet('QHeaderView::section { background-color: #d6eaf8; }')
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+
+                    # insert into layout below existing tableWidget
+                    try:
+                        # if mid_layout already has the main table as first widget, add pickedTable after
+                        mid_layout.addWidget(self.pickedTable)
+                        # set stretch so top table is 2/3 and bottom is 1/3
+                        try:
+                            idx_top = 0
+                            idx_bottom = 1
+                            mid_layout.setStretch(idx_top, 2)
+                            mid_layout.setStretch(idx_bottom, 1)
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+
+                else:
+                    self.pickedTable = None
+            except Exception:
+                self.pickedTable = None
+
+            # when a checkbox in the top table is checked, move that row to pickedTable
+            try:
+                def _on_top_item_changed(item):
+                    try:
+                        if item is None or not getattr(self, 'tableWidget', None):
+                            return
+                        if item.column() != 0:
+                            return
+                        if item.checkState() != QtCore.Qt.Checked:
+                            return
+                        # capture row data
+                        row = item.row()
+                        # preserve original index (if present) so we can restore ordering later
+                        try:
+                            orig_index = item.data(QtCore.Qt.UserRole)
+                            if orig_index is None:
+                                orig_index = row
+                        except Exception:
+                            orig_index = row
+                        typ_item = self.tableWidget.item(row, 1)
+                        q_item = self.tableWidget.item(row, 2)
+                        typ_text = typ_item.text() if typ_item is not None else ''
+                        q_text = q_item.text() if q_item is not None else ''
+                        # remove from top table (block signals while modifying)
+                        self.tableWidget.blockSignals(True)
+                        try:
+                            self.tableWidget.removeRow(row)
+                        finally:
+                            self.tableWidget.blockSignals(False)
+                        # append to pickedTable
+                        if getattr(self, 'pickedTable', None) is not None:
+                            r2 = self.pickedTable.rowCount()
+                            self.pickedTable.insertRow(r2)
+                            # first column: checkbox (checked) so user can uncheck to move back
+                            i0 = QtWidgets.QTableWidgetItem()
+                            i0.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                            i0.setCheckState(QtCore.Qt.Checked)
+                            # store original index so we can reinsert in the same order
+                            try:
+                                i0.setData(QtCore.Qt.UserRole, orig_index)
+                            except Exception:
+                                pass
+                            self.pickedTable.setItem(r2, 0, i0)
+                            self.pickedTable.setItem(r2, 1, QtWidgets.QTableWidgetItem(typ_text))
+                            it2 = QtWidgets.QTableWidgetItem(q_text)
+                            it2.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                            self.pickedTable.setItem(r2, 2, it2)
+                            try:
+                                self.pickedTable.resizeRowsToContents()
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+
+                self.tableWidget.itemChanged.connect(_on_top_item_changed)
+            except Exception:
+                pass
+
+            # if pickedTable exists, set delegate for its checkbox column and handle uncheck -> move back
+            try:
+                if getattr(self, 'pickedTable', None) is not None:
+                    try:
+                        self.pickedTable.setItemDelegateForColumn(0, self._checkbox_delegate)
+                        pref_w = max(72, getattr(self._checkbox_delegate, '_size', 32) + 24)
+                        self.pickedTable.setColumnWidth(0, pref_w)
+                    except Exception:
+                        pass
+
+                    def _on_picked_item_changed(item):
+                        # fallback itemChanged handler (keeps previous logic)
+                        try:
+                            if item is None or not getattr(self, 'pickedTable', None):
+                                return
+                            if item.column() != 0:
+                                return
+                            if item.checkState() == QtCore.Qt.Unchecked:
+                                # move back via helper
+                                _move_picked_row_back(item.row())
+                        except Exception:
+                            pass
+
+                    try:
+                        self.pickedTable.itemChanged.connect(_on_picked_item_changed)
+                    except Exception:
+                        pass
+
+                    # robust: listen to model.dataChanged so we catch CheckStateRole changes reliably
+                    try:
+                        def _on_picked_model_changed(topLeft, bottomRight, roles=None):
+                            try:
+                                model = topLeft.model()
+                                for r in range(topLeft.row(), bottomRight.row() + 1):
+                                    idx = model.index(r, 0)
+                                    state = model.data(idx, QtCore.Qt.CheckStateRole)
+                                    if state == QtCore.Qt.Unchecked:
+                                        _move_picked_row_back(r)
+                            except Exception:
+                                pass
+
+                        # helper to move a pickedTable row back to top table
+                        def _move_picked_row_back(row):
+                            try:
+                                if not getattr(self, 'pickedTable', None):
+                                    return
+                                # retrieve text and original index stored on the checkbox item
+                                typ_item = self.pickedTable.item(row, 1)
+                                q_item = self.pickedTable.item(row, 2)
+                                typ_text = typ_item.text() if typ_item is not None else ''
+                                q_text = q_item.text() if q_item is not None else ''
+                                try:
+                                    chk = self.pickedTable.item(row, 0)
+                                    orig_index = chk.data(QtCore.Qt.UserRole) if chk is not None else None
+                                except Exception:
+                                    orig_index = None
+                                # remove row safely
+                                self.pickedTable.blockSignals(True)
+                                try:
+                                    self.pickedTable.removeRow(row)
+                                finally:
+                                    self.pickedTable.blockSignals(False)
+                                # insert back to top table at original position (or append if not possible)
+                                if getattr(self, 'tableWidget', None) is not None:
+                                    try:
+                                        insert_at = None
+                                        if orig_index is not None:
+                                            for rr in range(self.tableWidget.rowCount()):
+                                                try:
+                                                    itm = self.tableWidget.item(rr, 0)
+                                                    other_orig = itm.data(QtCore.Qt.UserRole) if itm is not None else None
+                                                except Exception:
+                                                    other_orig = None
+                                                if other_orig is not None and other_orig > orig_index:
+                                                    insert_at = rr
+                                                    break
+                                        if insert_at is None:
+                                            insert_at = self.tableWidget.rowCount()
+                                    except Exception:
+                                        insert_at = self.tableWidget.rowCount()
+
+                                    self.tableWidget.insertRow(insert_at)
+                                    i0_top = QtWidgets.QTableWidgetItem()
+                                    i0_top.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                                    i0_top.setCheckState(QtCore.Qt.Unchecked)
+                                    # restore original index metadata if known
+                                    try:
+                                        if orig_index is not None:
+                                            i0_top.setData(QtCore.Qt.UserRole, orig_index)
+                                        else:
+                                            i0_top.setData(QtCore.Qt.UserRole, insert_at)
+                                    except Exception:
+                                        pass
+                                    self.tableWidget.setItem(insert_at, 0, i0_top)
+                                    self.tableWidget.setItem(insert_at, 1, QtWidgets.QTableWidgetItem(typ_text))
+                                    it_top = QtWidgets.QTableWidgetItem(q_text)
+                                    it_top.setFlags(it_top.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
+                                    self.tableWidget.setItem(insert_at, 2, it_top)
+                                    try:
+                                        self.tableWidget.resizeRowsToContents()
+                                    except Exception:
+                                        pass
+                            except Exception:
+                                pass
+
+                        m = self.pickedTable.model()
+                        try:
+                            m.dataChanged.connect(_on_picked_model_changed)
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+                    # also handle clicks (some styles/platforms update checkstate after click)
+                    try:
+                        def _on_picked_cell_clicked(row, col):
+                            if col != 0:
+                                return
+                            # small delay to allow the widget/model to update the check state
+                            def _check_and_move():
+                                try:
+                                    itm = self.pickedTable.item(row, 0)
+                                    if itm is None:
+                                        return
+                                    # toggle check state proactively in case delegate/editor didn't
+                                    try:
+                                        cur = itm.checkState()
+                                        new = QtCore.Qt.Unchecked if cur == QtCore.Qt.Checked else QtCore.Qt.Checked
+                                        itm.setCheckState(new)
+                                    except Exception:
+                                        pass
+                                    if itm.checkState() == QtCore.Qt.Unchecked:
+                                        # delegate the move logic to the helper which preserves order
+                                        _move_picked_row_back(row)
+                                except Exception:
+                                    pass
+                            QtCore.QTimer.singleShot(80, _check_and_move)
+
+                        self.pickedTable.cellClicked.connect(_on_picked_cell_clicked)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
     def _toggle_rec(self):
         self.rec_on = not getattr(self, 'rec_on', False)
-        QtWidgets.QMessageBox.information(self, 'REC', f'錄音狀態: {"ON" if self.rec_on else "OFF"}')
+        # update icon to reflect state
+        try:
+            if getattr(self, 'recBtn', None) is not None:
+                if self.rec_on and getattr(self, '_rec_icon_on', None) is not None:
+                    self.recBtn.setIcon(self._rec_icon_on)
+                elif not self.rec_on and getattr(self, '_rec_icon_off', None) is not None:
+                    self.recBtn.setIcon(self._rec_icon_off)
+        except Exception:
+            pass
+        # start/stop the rec timer and reset when starting
+        try:
+            if self.rec_on:
+                self._rec_elapsed = 0
+                if getattr(self, 'recDisplay', None) is not None:
+                    try:
+                        self.recDisplay.display('00:00:00')
+                        # change color to indicate recording
+                        try:
+                            self.recDisplay.setStyleSheet('QLCDNumber { color: #d32f2f; background: transparent; }')
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+                if getattr(self, '_rec_update_timer', None) is not None:
+                    self._rec_update_timer.start()
+            else:
+                if getattr(self, '_rec_update_timer', None) is not None:
+                    self._rec_update_timer.stop()
+                # revert color to stopped (gray)
+                try:
+                    if getattr(self, 'recDisplay', None) is not None:
+                        self.recDisplay.setStyleSheet('QLCDNumber { color: #777777; background: transparent; }')
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        # no popup: keep REC toggle silent
+
+    def _update_rec_time(self):
+        try:
+            self._rec_elapsed = getattr(self, '_rec_elapsed', 0) + 1
+            h = self._rec_elapsed // 3600
+            m = (self._rec_elapsed % 3600) // 60
+            s = self._rec_elapsed % 60
+            if getattr(self, 'recDisplay', None) is not None:
+                try:
+                    self.recDisplay.display(f"{h:02d}:{m:02d}:{s:02d}")
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
