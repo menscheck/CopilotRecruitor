@@ -1,7 +1,53 @@
 from PySide6 import QtWidgets, QtCore, QtUiTools, QtWebEngineWidgets, QtGui
 import os
+import threading
+import traceback
+
 
 UI_PATH = os.path.join(os.path.dirname(__file__), 'copilot_form.ui')
+
+
+class TranscribeWorker(QtCore.QObject):
+    transcribed = QtCore.Signal(str)
+    finished = QtCore.Signal()
+
+    def __init__(self, transcriber):
+        super().__init__()
+        self.transcriber = transcriber
+        self._stop_event = threading.Event()
+
+    def run(self):
+        try:
+            # transcribe_from_mic_with_diarization must support on_transcribed and stop_event
+            self.transcriber.transcribe_from_mic_with_diarization(on_transcribed=self._emit, stop_event=self._stop_event)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            try:
+                self.finished.emit()
+            except Exception:
+                pass
+
+    def _emit(self, text):
+        try:
+            self.transcribed.emit(text)
+        except Exception:
+            pass
+
+    def stop(self):
+        try:
+            self._stop_event.set()
+        except Exception:
+            pass
+        try:
+            if hasattr(self.transcriber, 'stop_transcribing_async'):
+                try:
+                    self.transcriber.stop_transcribing_async()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
 
 class CopilotFormUI(QtWidgets.QWidget):
     def __init__(self, parent=None):
@@ -105,6 +151,119 @@ class CopilotFormUI(QtWidgets.QWidget):
         self.aiTextEdit = self.findChild(QtWidgets.QTextEdit, 'aiTextEdit')
         self.timelineTextEdit = self.findChild(QtWidgets.QTextEdit, 'timelineTextEdit')
         self.extTextEdit = self.findChild(QtWidgets.QTextEdit, 'extTextEdit')
+        # Create tab widget: first tab = 智慧摘要 (original group boxes), second tab = 即時對話內容 (STT output)
+        try:
+            timeline_gb = self.findChild(QtWidgets.QGroupBox, 'timelineGroupBox')
+            ext_gb = self.findChild(QtWidgets.QGroupBox, 'extQGroupBox')
+            # parent widget and layout where the group boxes currently live
+            parent_widget = None
+            parent_layout = None
+            if timeline_gb is not None:
+                parent_widget = timeline_gb.parentWidget()
+            elif ext_gb is not None:
+                parent_widget = ext_gb.parentWidget()
+            if parent_widget is not None:
+                parent_layout = parent_widget.layout()
+
+            # create tabs
+            self.rightTabs = QtWidgets.QTabWidget(parent_widget if parent_widget is not None else self)
+            # summary tab
+            self.summaryTab = QtWidgets.QWidget()
+            self.summaryTabLayout = QtWidgets.QVBoxLayout(self.summaryTab)
+            self.summaryTabLayout.setContentsMargins(0, 0, 0, 0)
+            if timeline_gb is not None:
+                try:
+                    timeline_gb.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignTop)
+                    try:
+                        f = timeline_gb.font()
+                        f.setPointSize(14)
+                        timeline_gb.setFont(f)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+                self.summaryTabLayout.addWidget(timeline_gb)
+                # place generate button between timeline and ext sections
+                try:
+                    gen_layout = QtWidgets.QHBoxLayout()
+                    gen_spacer = QtWidgets.QSpacerItem(0, 0, QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum)
+                    gen_layout.addItem(gen_spacer)
+                    if getattr(self, 'generateBtn', None) is not None:
+                        gen_layout.addWidget(self.generateBtn)
+                    self.summaryTabLayout.addLayout(gen_layout)
+                except Exception:
+                    pass
+            if ext_gb is not None:
+                try:
+                    ext_gb.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignTop)
+                    try:
+                        f2 = ext_gb.font()
+                        f2.setPointSize(16)
+                        ext_gb.setFont(f2)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+                self.summaryTabLayout.addWidget(ext_gb)
+            # stt tab
+            self.sttTab = QtWidgets.QWidget()
+            self.sttTabLayout = QtWidgets.QVBoxLayout(self.sttTab)
+            self.sttTabLayout.setContentsMargins(0, 0, 0, 0)
+            self.sttTextEdit = QtWidgets.QTextEdit(self.sttTab)
+            self.sttTextEdit.setObjectName('sttTextEdit')
+            try:
+                f = self.sttTextEdit.font()
+                f.setPointSize(12)
+                self.sttTextEdit.setFont(f)
+            except Exception:
+                pass
+            self.sttTabLayout.addWidget(self.sttTextEdit)
+
+            self.rightTabs.addTab(self.summaryTab, '智慧摘要')
+            self.rightTabs.addTab(self.sttTab, '即時對話內容')
+
+            # set tab title font size to 16
+            try:
+                tab_bar = self.rightTabs.tabBar()
+                tab_font = tab_bar.font()
+                tab_font.setPointSize(18)
+                tab_bar.setFont(tab_font)
+            except Exception:
+                pass
+
+            # style: make the selected tab background match the question table header blue
+            try:
+                # Use tab bar selector; keep font sizing via tabBar font (no font change in stylesheet)
+                self.rightTabs.setStyleSheet(
+                    'QTabBar::tab { padding: 4px 6px; font-size: 18px; } '
+                    'QTabBar::tab:selected { background: #d6eaf8; } '
+                    'QTabBar::tab:!selected { background: transparent; }'
+                )
+            except Exception:
+                pass
+
+            # insert tab widget into the original parent layout (replace position of timeline_gb if possible)
+            if parent_layout is not None:
+                insert_index = None
+                for i in range(parent_layout.count()):
+                    it = parent_layout.itemAt(i)
+                    try:
+                        w = it.widget()
+                    except Exception:
+                        w = None
+                    if w is timeline_gb or w is ext_gb:
+                        insert_index = i
+                        break
+                if insert_index is None:
+                    parent_layout.addWidget(self.rightTabs)
+                else:
+                    parent_layout.insertWidget(insert_index, self.rightTabs)
+        except Exception:
+            pass
+        # transcription worker state (set `self.azure_transcriber` externally)
+        self._transcribe_thread = None
+        self._transcribe_worker = None
+        self.azure_transcriber = None
         # emphasize score value label: bold + noticeable color
         try:
             self.scoreValueLabel = self.findChild(QtWidgets.QLabel, 'scoreValueLabel')
@@ -185,20 +344,244 @@ class CopilotFormUI(QtWidgets.QWidget):
         except Exception:
             pass
 
+        # Create an independent PASS/REJECT panel (do NOT insert into original parent)
+        try:
+            pr_panel = QtWidgets.QGroupBox(self)
+            pr_panel.setObjectName('passRejectPanel')
+            pr_panel.setTitle('')
+            pr_layout = QtWidgets.QHBoxLayout(pr_panel)
+            pr_layout.setContentsMargins(6, 6, 6, 6)
+            pr_layout.setSpacing(8)
+            if getattr(self, 'passBtn', None) is not None:
+                try:
+                    self.passBtn.setParent(pr_panel)
+                    pr_layout.addWidget(self.passBtn)
+                except Exception:
+                    pass
+            if getattr(self, 'rejectBtn', None) is not None:
+                try:
+                    self.rejectBtn.setParent(pr_panel)
+                    pr_layout.addWidget(self.rejectBtn)
+                except Exception:
+                    pass
+            try:
+                pr_panel.setStyleSheet('QGroupBox { background-color: #ffffff; border: 1px solid #e6e6e6; border-radius:8px; padding:4px; }')
+            except Exception:
+                pass
+
+            # place the new panel into the topBarWidget layout if available, otherwise attach to the main layout
+            try:
+                top = self.findChild(QtWidgets.QWidget, 'topBarWidget')
+                if top is not None and top.layout() is not None:
+                    top.layout().addWidget(pr_panel)
+                else:
+                    # place at the left of this widget's top-level layout
+                    try:
+                        lay = self.layout()
+                        if lay is not None:
+                            lay.insertWidget(0, pr_panel)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            # keep reference
+            self._pass_reject_panel = pr_panel
+        except Exception:
+            pass
+
         # enforce larger button sizes if UI didn't set them
         try:
+            def _make_action_icon(color, diameter=20, symbol='check'):
+                pix = QtGui.QPixmap(diameter, diameter)
+                pix.fill(QtCore.Qt.transparent)
+                p = QtGui.QPainter(pix)
+                p.setRenderHint(QtGui.QPainter.Antialiasing)
+                brush = QtGui.QBrush(QtGui.QColor(color))
+                p.setBrush(brush)
+                pen = QtGui.QPen(QtGui.QColor('#222222'))
+                pen.setWidth(1)
+                p.setPen(pen)
+                rect = QtCore.QRect(1, 1, max(1, diameter - 2), max(1, diameter - 2))
+                try:
+                    p.drawRoundedRect(rect, 4, 4)
+                except Exception:
+                    p.drawRect(rect)
+                pen2 = QtGui.QPen(QtGui.QColor('#ffffff'))
+                pen2.setWidth(max(1, diameter // 8))
+                pen2.setCapStyle(QtCore.Qt.RoundCap)
+                pen2.setJoinStyle(QtCore.Qt.RoundJoin)
+                p.setPen(pen2)
+                if symbol == 'check':
+                    path = QtGui.QPainterPath()
+                    path.moveTo(diameter * 0.22, diameter * 0.52)
+                    path.lineTo(diameter * 0.45, diameter * 0.75)
+                    path.lineTo(diameter * 0.82, diameter * 0.28)
+                    p.drawPath(path)
+                elif symbol == 'plus':
+                    cx = diameter / 2
+                    cy = diameter / 2
+                    length = diameter * 0.32
+                    try:
+                        p.drawLine(cx - length, cy, cx + length, cy)
+                        p.drawLine(cx, cy - length, cx, cy + length)
+                    except Exception:
+                        pass
+                elif symbol == 'play':
+                    try:
+                        path = QtGui.QPainterPath()
+                        path.moveTo(diameter * 0.30, diameter * 0.20)
+                        path.lineTo(diameter * 0.30, diameter * 0.80)
+                        path.lineTo(diameter * 0.78, diameter * 0.50)
+                        path.closeSubpath()
+                        p.drawPath(path)
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        p.drawLine(diameter * 0.25, diameter * 0.25, diameter * 0.75, diameter * 0.75)
+                        p.drawLine(diameter * 0.75, diameter * 0.25, diameter * 0.25, diameter * 0.75)
+                    except Exception:
+                        pass
+                p.end()
+                return QtGui.QIcon(pix)
+
             if self.passBtn:
-                self.passBtn.setMinimumSize(94, 40)
+                self.passBtn.setMinimumSize(110, 52)
                 f = self.passBtn.font(); f.setPointSize(12); self.passBtn.setFont(f)
+                try:
+                    self._pass_icon = _make_action_icon('#2e7d32', 36, 'check')
+                    # pad icon pixmap to make icon-text gap reliable across styles
+                    try:
+                        orig_pm = self._pass_icon.pixmap(36, 36)
+                        pad = 16
+                        new_pm = QtGui.QPixmap(orig_pm.width() + pad, orig_pm.height())
+                        new_pm.fill(QtCore.Qt.transparent)
+                        painter = QtGui.QPainter(new_pm)
+                        painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+                        painter.drawPixmap(0, 0, orig_pm)
+                        painter.end()
+                        self.passBtn.setIcon(QtGui.QIcon(new_pm))
+                        self.passBtn.setIconSize(QtCore.QSize(orig_pm.width(), orig_pm.height()))
+                    except Exception:
+                        self.passBtn.setIcon(self._pass_icon)
+                        self.passBtn.setIconSize(QtCore.QSize(36, 36))
+                    self.passBtn.setStyleSheet(
+                        'QPushButton { background-color: #2e7d32; color: white; border-radius:8px; padding:6px 14px; } '
+                        'QPushButton:hover { background-color: #43a047; }'
+                    )
+                except Exception:
+                    pass
             if self.rejectBtn:
-                self.rejectBtn.setMinimumSize(94, 40)
+                self.rejectBtn.setMinimumSize(110, 52)
                 f = self.rejectBtn.font(); f.setPointSize(12); self.rejectBtn.setFont(f)
+                try:
+                    self._reject_icon = _make_action_icon('#d32f2f', 48, 'x')
+                    try:
+                        orig_pm = self._reject_icon.pixmap(36, 36)
+                        pad = 16
+                        new_pm = QtGui.QPixmap(orig_pm.width() + pad, orig_pm.height())
+                        new_pm.fill(QtCore.Qt.transparent)
+                        painter = QtGui.QPainter(new_pm)
+                        painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+                        painter.drawPixmap(0, 0, orig_pm)
+                        painter.end()
+                        self.rejectBtn.setIcon(QtGui.QIcon(new_pm))
+                        self.rejectBtn.setIconSize(QtCore.QSize(orig_pm.width(), orig_pm.height()))
+                    except Exception:
+                        self.rejectBtn.setIcon(self._reject_icon)
+                        self.rejectBtn.setIconSize(QtCore.QSize(48, 48))
+                    self.rejectBtn.setStyleSheet(
+                        'QPushButton { background-color: #d32f2f; color: white; border-radius:8px; padding:6px 14px; } '
+                        'QPushButton:hover { background-color: #ef5350; }'
+                    )
+                except Exception:
+                    pass
             if self.recBtn:
-                self.recBtn.setMinimumSize(94, 40)
+                self.recBtn.setMinimumSize(110, 52)
                 f = self.recBtn.font(); f.setPointSize(12); self.recBtn.setFont(f)
+                try:
+                    def _make_circle_icon(color, diameter=16):
+                        pix = QtGui.QPixmap(diameter, diameter)
+                        pix.fill(QtCore.Qt.transparent)
+                        p = QtGui.QPainter(pix)
+                        p.setRenderHint(QtGui.QPainter.Antialiasing)
+                        brush = QtGui.QBrush(QtGui.QColor(color))
+                        p.setBrush(brush)
+                        pen = QtGui.QPen(QtGui.QColor('#222222'))
+                        pen.setWidth(1)
+                        p.setPen(pen)
+                        margin = 2
+                        try:
+                            p.drawEllipse(margin, margin, diameter - margin * 2, diameter - margin * 2)
+                        except Exception:
+                            p.drawRect(margin, margin, diameter - margin * 2, diameter - margin * 2)
+                        p.end()
+                        return QtGui.QIcon(pix)
+
+                    self._rec_icon_on = _make_circle_icon('#d32f2f', 36)
+                    self._rec_icon_off = _make_circle_icon('#777777', 36)
+                    try:
+                        # create padded versions so on/off icons have identical visual footprint
+                        pad = 16
+                        pm_on = self._rec_icon_on.pixmap(36, 36)
+                        pm_off = self._rec_icon_off.pixmap(36, 36)
+                        new_on = QtGui.QPixmap(pm_on.width() + pad, pm_on.height())
+                        new_off = QtGui.QPixmap(pm_off.width() + pad, pm_off.height())
+                        new_on.fill(QtCore.Qt.transparent)
+                        new_off.fill(QtCore.Qt.transparent)
+                        painter = QtGui.QPainter(new_on)
+                        painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+                        painter.drawPixmap(0, 0, pm_on)
+                        painter.end()
+                        painter2 = QtGui.QPainter(new_off)
+                        painter2.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+                        painter2.drawPixmap(0, 0, pm_off)
+                        painter2.end()
+                        self._rec_icon_on = QtGui.QIcon(new_on)
+                        self._rec_icon_off = QtGui.QIcon(new_off)
+                        self.recBtn.setIcon(self._rec_icon_off)
+                        self.recBtn.setIconSize(QtCore.QSize(pm_off.width(), pm_off.height()))
+                    except Exception:
+                        self.recBtn.setIcon(self._rec_icon_off)
+                        self.recBtn.setIconSize(QtCore.QSize(36, 36))
+                    # neutral background for REC; visual state primarily via icon and recDisplay color
+                    self.recBtn.setStyleSheet(
+                        'QPushButton { background-color: #f5f7f9; color: #222222; border-radius:8px; padding:6px 12px; } '
+                        'QPushButton:hover { background-color: #e9eef5; }'
+                    )
+                except Exception:
+                    self._rec_icon_on = None
+                    self._rec_icon_off = None
             if self.generateBtn:
                 self.generateBtn.setMinimumSize(94, 40)
                 fg = self.generateBtn.font(); fg.setPointSize(12); self.generateBtn.setFont(fg)
+                try:
+                    self._gen_icon = _make_action_icon('#1565c0', 36, 'plus')
+                    # create a padded pixmap so icon-text gap is visible across platforms
+                    try:
+                        orig_pm = self._gen_icon.pixmap(36, 36)
+                        pad = 16
+                        new_pm = QtGui.QPixmap(orig_pm.width() + pad, orig_pm.height())
+                        new_pm.fill(QtCore.Qt.transparent)
+                        painter = QtGui.QPainter(new_pm)
+                        painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+                        painter.drawPixmap(0, 0, orig_pm)
+                        painter.end()
+                        self.generateBtn.setIcon(QtGui.QIcon(new_pm))
+                        self.generateBtn.setIconSize(QtCore.QSize(orig_pm.width(), orig_pm.height()))
+                    except Exception:
+                        self.generateBtn.setIcon(self._gen_icon)
+                        self.generateBtn.setIconSize(QtCore.QSize(36, 36))
+                    # button style
+                    try:
+                        self.generateBtn.setStyleSheet(
+                            'QPushButton { background-color: #1565c0; color: white; border-radius:8px; padding:6px 12px; } '
+                            'QPushButton:hover { background-color: #2a79c6; } '
+                        )
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -240,7 +623,7 @@ class CopilotFormUI(QtWidgets.QWidget):
         if self.recBtn:
             # create simple circular icons for REC on/off
             try:
-                def _make_circle_icon(color, diameter=16):
+                def _make_circle_icon(color, diameter=32):
                     pix = QtGui.QPixmap(diameter, diameter)
                     pix.fill(QtCore.Qt.transparent)
                     p = QtGui.QPainter(pix)
@@ -255,10 +638,31 @@ class CopilotFormUI(QtWidgets.QWidget):
                     p.end()
                     return QtGui.QIcon(pix)
 
-                self._rec_icon_on = _make_circle_icon('#d32f2f', 24)
-                self._rec_icon_off = _make_circle_icon('#777777', 24)
-                self.recBtn.setIcon(self._rec_icon_off)
-                self.recBtn.setIconSize(QtCore.QSize(24, 24))
+                self._rec_icon_on = _make_circle_icon('#d32f2f', 36)
+                self._rec_icon_off = _make_circle_icon('#777777', 36)
+                try:
+                    pad = 16
+                    pm_on = self._rec_icon_on.pixmap(36, 36)
+                    pm_off = self._rec_icon_off.pixmap(36, 36)
+                    new_on = QtGui.QPixmap(pm_on.width() + pad, pm_on.height())
+                    new_off = QtGui.QPixmap(pm_off.width() + pad, pm_off.height())
+                    new_on.fill(QtCore.Qt.transparent)
+                    new_off.fill(QtCore.Qt.transparent)
+                    painter = QtGui.QPainter(new_on)
+                    painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+                    painter.drawPixmap(0, 0, pm_on)
+                    painter.end()
+                    painter2 = QtGui.QPainter(new_off)
+                    painter2.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+                    painter2.drawPixmap(0, 0, pm_off)
+                    painter2.end()
+                    self._rec_icon_on = QtGui.QIcon(new_on)
+                    self._rec_icon_off = QtGui.QIcon(new_off)
+                    self.recBtn.setIcon(self._rec_icon_off)
+                    self.recBtn.setIconSize(QtCore.QSize(pm_off.width(), pm_off.height()))
+                except Exception:
+                    self.recBtn.setIcon(self._rec_icon_off)
+                    self.recBtn.setIconSize(QtCore.QSize(36, 36))
             except Exception:
                 self._rec_icon_on = None
                 self._rec_icon_off = None
@@ -692,6 +1096,52 @@ class CopilotFormUI(QtWidgets.QWidget):
                         pass
                 if getattr(self, '_rec_update_timer', None) is not None:
                     self._rec_update_timer.start()
+
+                # start transcription in background thread
+                try:
+                    at = getattr(self, 'azure_transcriber', None)
+                    if at is None:
+                        QtWidgets.QMessageBox.warning(self, 'No Transcriber', 'Azure transcriber not configured.')
+                        # revert state
+                        self.rec_on = False
+                        if getattr(self, '_rec_update_timer', None) is not None:
+                            self._rec_update_timer.stop()
+                        try:
+                            if getattr(self, '_rec_icon_off', None) is not None:
+                                self.recBtn.setIcon(self._rec_icon_off)
+                        except Exception:
+                            pass
+                    else:
+                        if getattr(self, '_transcribe_thread', None) is None:
+                            self._transcribe_worker = TranscribeWorker(at)
+                            self._transcribe_thread = QtCore.QThread(self)
+                            self._transcribe_worker.moveToThread(self._transcribe_thread)
+                            self._transcribe_thread.started.connect(self._transcribe_worker.run)
+                            # connect to UI update slot
+                            try:
+                                self._transcribe_worker.transcribed.connect(self._on_transcribed_text)
+                            except Exception:
+                                pass
+
+                            def _on_finished():
+                                try:
+                                    self._transcribe_thread.quit()
+                                except Exception:
+                                    pass
+                                try:
+                                    self._transcribe_thread.wait(2000)
+                                except Exception:
+                                    pass
+                                self._transcribe_worker = None
+                                self._transcribe_thread = None
+
+                            try:
+                                self._transcribe_worker.finished.connect(_on_finished)
+                            except Exception:
+                                pass
+                            self._transcribe_thread.start()
+                except Exception:
+                    traceback.print_exc()
             else:
                 if getattr(self, '_rec_update_timer', None) is not None:
                     self._rec_update_timer.stop()
@@ -699,6 +1149,24 @@ class CopilotFormUI(QtWidgets.QWidget):
                 try:
                     if getattr(self, 'recDisplay', None) is not None:
                         self.recDisplay.setStyleSheet('QLCDNumber { color: #777777; background: transparent; }')
+                except Exception:
+                    pass
+
+                # stop transcription worker if exists
+                try:
+                    if getattr(self, '_transcribe_worker', None) is not None:
+                        try:
+                            self._transcribe_worker.stop()
+                        except Exception:
+                            pass
+                    if getattr(self, '_transcribe_thread', None) is not None:
+                        try:
+                            self._transcribe_thread.quit()
+                            self._transcribe_thread.wait(2000)
+                        except Exception:
+                            pass
+                    self._transcribe_worker = None
+                    self._transcribe_thread = None
                 except Exception:
                     pass
         except Exception:
@@ -714,6 +1182,27 @@ class CopilotFormUI(QtWidgets.QWidget):
             if getattr(self, 'recDisplay', None) is not None:
                 try:
                     self.recDisplay.display(f"{h:02d}:{m:02d}:{s:02d}")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _on_transcribed_text(self, text: str):
+        try:
+            # Prefer appending to STT tab text edit if present
+            if getattr(self, 'sttTextEdit', None) is not None:
+                try:
+                    self.sttTextEdit.append(text)
+                except Exception:
+                    pass
+            elif getattr(self, 'timelineTextEdit', None) is not None:
+                try:
+                    self.timelineTextEdit.append(text)
+                except Exception:
+                    pass
+            elif getattr(self, 'aiTextEdit', None) is not None:
+                try:
+                    self.aiTextEdit.append(text)
                 except Exception:
                     pass
         except Exception:
@@ -739,6 +1228,175 @@ class CopilotFormUI(QtWidgets.QWidget):
 
 if __name__ == '__main__':
     app = QtWidgets.QApplication([])
+
+    class LoginDialog(QtWidgets.QDialog):
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setWindowTitle('登入')
+            self.setModal(True)
+            self.setFixedSize(420, 280)
+            self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
+
+            # overall styling
+            self.setStyleSheet('''
+                QDialog { background-color: #ffffff; }
+                QLabel#title { font-size:18pt; font-weight:600; color: #1b4f8a; }
+                QLineEdit { padding: 6px; border: 1px solid #d0d7e3; border-radius:4px; }
+                QPushButton#ok { background-color: #1565c0; color: white; padding:8px 14px; border-radius:6px; }
+                QPushButton#ok:hover { background-color: #2a79c6; }
+                QPushButton#cancel { background-color: transparent; color: #333333; padding:8px 14px; }
+            ''')
+
+            main = QtWidgets.QVBoxLayout(self)
+            main.setContentsMargins(16, 12, 16, 12)
+            main.setSpacing(10)
+
+            # top area: optional logo + title
+            top = QtWidgets.QHBoxLayout()
+            logo_label = QtWidgets.QLabel(self)
+            logo_label.setFixedSize(56, 56)
+            logo_path = os.path.join(os.path.dirname(__file__), 'copilot_logo.png')
+            if os.path.exists(logo_path):
+                pm = QtGui.QPixmap(logo_path).scaled(56, 56, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation)
+                logo_label.setPixmap(pm)
+            title = QtWidgets.QLabel('請先登入', self)
+            title.setObjectName('title')
+            title.setAlignment(QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft)
+            top.addWidget(logo_label)
+            top.addSpacing(8)
+            top.addWidget(title)
+            top.addStretch(1)
+            main.addLayout(top)
+
+            # form fields
+            form_widget = QtWidgets.QWidget(self)
+            form_layout = QtWidgets.QFormLayout(form_widget)
+            form_layout.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            form_layout.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+
+            self.userEdit = QtWidgets.QLineEdit(self)
+            self.userEdit.setPlaceholderText('輸入使用者名稱')
+            self.userEdit.setFixedHeight(34)
+            uf = self.userEdit.font(); uf.setPointSize(11); self.userEdit.setFont(uf)
+
+            self.pwEdit = QtWidgets.QLineEdit(self)
+            self.pwEdit.setPlaceholderText('輸入密碼')
+            self.pwEdit.setEchoMode(QtWidgets.QLineEdit.Password)
+            self.pwEdit.setFixedHeight(34)
+            pf = self.pwEdit.font(); pf.setPointSize(11); self.pwEdit.setFont(pf)
+
+            lbl_font = QtGui.QFont()
+            lbl_font.setPointSize(12)
+            lbl_font.setBold(True)
+            lbl_user = QtWidgets.QLabel('帳號：', self)
+            lbl_user.setFont(lbl_font)
+            lbl_pw = QtWidgets.QLabel('密碼：', self)
+            lbl_pw.setFont(lbl_font)
+            # reserve label column width to avoid overlap
+            lbl_user.setFixedWidth(80)
+            lbl_pw.setFixedWidth(80)
+
+            # set nicer spacing for the form
+            try:
+                form_layout.setHorizontalSpacing(12)
+                form_layout.setVerticalSpacing(8)
+            except Exception:
+                pass
+
+            # ensure inputs have enough width/height
+            self.userEdit.setMinimumWidth(280)
+            self.pwEdit.setMinimumWidth(280)
+
+            form_layout.addRow(lbl_user, self.userEdit)
+            form_layout.addRow(lbl_pw, self.pwEdit)
+
+            # remember + show password (wrapped in widget to preserve layout)
+            aux_widget = QtWidgets.QWidget()
+            aux_layout = QtWidgets.QHBoxLayout(aux_widget)
+            aux_layout.setContentsMargins(0, 0, 0, 0)
+            aux_layout.setSpacing(8)
+            self.rememberChk = QtWidgets.QCheckBox('記住我', self)
+            self.showPwBtn = QtWidgets.QPushButton('顯示', self)
+            self.showPwBtn.setCheckable(True)
+            self.showPwBtn.setFixedSize(64, 24)
+            self.showPwBtn.setStyleSheet('QPushButton { border: 1px solid #d0d7e3; border-radius:4px; }')
+            aux_layout.addWidget(self.rememberChk)
+            aux_layout.addStretch(1)
+            aux_layout.addWidget(self.showPwBtn)
+            form_layout.addRow(QtWidgets.QLabel(''), aux_widget)
+
+            main.addWidget(form_widget)
+
+            # buttons
+            btns = QtWidgets.QHBoxLayout()
+            btns.addStretch(1)
+            self.cancelBtn = QtWidgets.QPushButton('取消', self)
+            self.cancelBtn.setObjectName('cancel')
+            self.okBtn = QtWidgets.QPushButton('登入', self)
+            self.okBtn.setObjectName('ok')
+            btns.addWidget(self.cancelBtn)
+            btns.addWidget(self.okBtn)
+            main.addLayout(btns)
+
+            # behavior
+            self.okBtn.clicked.connect(self.accept)
+            self.cancelBtn.clicked.connect(self.reject)
+            self.showPwBtn.toggled.connect(self._on_toggle_showpw)
+            self.userEdit.returnPressed.connect(self.pwEdit.setFocus)
+            self.pwEdit.returnPressed.connect(self.accept)
+
+            # default focus
+            self.userEdit.setFocus()
+
+        def _on_toggle_showpw(self, checked: bool):
+            self.pwEdit.setEchoMode(QtWidgets.QLineEdit.Normal if checked else QtWidgets.QLineEdit.Password)
+            self.showPwBtn.setText('隱藏' if checked else '顯示')
+
+        def credentials(self):
+            return self.userEdit.text().strip(), self.pwEdit.text()
+
+    def validate_credentials(username: str, password: str) -> bool:
+        return username == 'admin' and password == 'password'
+
+    # show login dialog until valid credentials or user cancels
+    while True:
+        dlg = LoginDialog()
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            # user cancelled login
+            raise SystemExit(0)
+        username, password = dlg.credentials()
+        if validate_credentials(username, password):
+            break
+        else:
+            QtWidgets.QMessageBox.warning(None, '登入失敗', '帳號或密碼錯誤，請重試。')
+
     w = CopilotFormUI()
+    # attach credentials to the main window for downstream use
+    w.username = username
+    w.password = password
+    # Try to auto-configure AzureConversationTranscriber from environment variables
+    try:
+        from dotenv import load_dotenv
+        load_dotenv()
+        from azure_stt import AzureConversationTranscriber, LanguageCode
+
+        key = os.environ.get('AZURE_SPEECH_KEY')
+        region = os.environ.get('AZURE_REGION')
+        
+        print(f'AZURE_SPEECH_KEY: {"set" if key else "not set"}')
+        print(f'AZURE_REGION: {"set" if region else "not set"}')
+        
+        if key and region:
+            try:
+                w.azure_transcriber = AzureConversationTranscriber(key=key, region=region, language=LanguageCode.ZH_TW)
+                print('Azure transcriber configured from environment.')
+            except Exception:
+                print('Failed to initialize AzureConversationTranscriber (check SDK and credentials).')
+        else:
+            print('Environment variables AZURE_SPEECH_KEY/AZURE_REGION not set; assign w.azure_transcriber manually.')
+    except Exception:
+        # azure_stt import may fail if SDK missing — just continue without transcriber
+        print('azure_stt not available; run without automatic transcriber configuration.')
+
     w.show()
     app.exec()
