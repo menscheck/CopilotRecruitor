@@ -146,8 +146,8 @@ class CopilotFormUI(QtWidgets.QWidget):
                         return model.setData(index, new, QtCore.Qt.CheckStateRole)
                 return False
 
-        # make checkbox visibly larger by default
-        self._checkbox_delegate = CenteredCheckBoxDelegate(self, size=32)
+        # make checkbox single-line height size
+        self._checkbox_delegate = CenteredCheckBoxDelegate(self, size=20)
         self.aiTextEdit = self.findChild(QtWidgets.QTextEdit, 'aiTextEdit')
         self.timelineTextEdit = self.findChild(QtWidgets.QTextEdit, 'timelineTextEdit')
         self.extTextEdit = self.findChild(QtWidgets.QTextEdit, 'extTextEdit')
@@ -264,6 +264,11 @@ class CopilotFormUI(QtWidgets.QWidget):
         self._transcribe_thread = None
         self._transcribe_worker = None
         self.azure_transcriber = None
+        # per-question transcription accumulator and periodic summary timer
+        self._rec_question_acc = {}
+        self._summary_timer = None
+        # incremental id for questions so accumulators follow items when moved
+        self._next_question_id = 1
         # emphasize score value label: bold + noticeable color
         try:
             self.scoreValueLabel = self.findChild(QtWidgets.QLabel, 'scoreValueLabel')
@@ -364,6 +369,18 @@ class CopilotFormUI(QtWidgets.QWidget):
                     pr_layout.addWidget(self.rejectBtn)
                 except Exception:
                     pass
+            # add a Select Applicant button to open modal for choosing applicants
+            try:
+                self.selectApplicantBtn = QtWidgets.QPushButton('選擇應徵者', pr_panel)
+                self.selectApplicantBtn.setObjectName('selectApplicantBtn')
+                sbf = self.selectApplicantBtn.font(); sbf.setPointSize(12); self.selectApplicantBtn.setFont(sbf)
+                try:
+                    self.selectApplicantBtn.setStyleSheet('QPushButton { background-color: #1976d2; color: white; border-radius:8px; padding:6px 10px; } QPushButton:hover { background-color: #2a79c6; }')
+                except Exception:
+                    pass
+                pr_layout.addWidget(self.selectApplicantBtn)
+            except Exception:
+                self.selectApplicantBtn = None
             try:
                 pr_panel.setStyleSheet('QGroupBox { background-color: #ffffff; border: 1px solid #e6e6e6; border-radius:8px; padding:4px; }')
             except Exception:
@@ -593,7 +610,14 @@ class CopilotFormUI(QtWidgets.QWidget):
 
         # if present, load a default URL (modify as needed)
         if self.webView:
-            self.webView.setUrl(QtCore.QUrl('https://www.google.com'))
+                # default to blank page; will load applicant view when one is selected
+                try:
+                    self.webView.setUrl(QtCore.QUrl('about:blank'))
+                except Exception:
+                    try:
+                        self.webView.setHtml('<html><body></body></html>')
+                    except Exception:
+                        pass
 
         # adjust table header so the last column (題目) stretches to fill remaining space
         if self.tableWidget:
@@ -612,8 +636,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 header.setStyleSheet('QHeaderView::section { background-color: #d6eaf8; }')
             except Exception:
                 pass
-            except Exception:
-                pass
+            
 
         # wire basic interactions
         if self.passBtn:
@@ -678,6 +701,11 @@ class CopilotFormUI(QtWidgets.QWidget):
                 self._rec_update_timer = None
         if self.generateBtn:
             self.generateBtn.clicked.connect(lambda: None)
+        if getattr(self, 'selectApplicantBtn', None):
+            try:
+                self.selectApplicantBtn.clicked.connect(lambda: open_applicant_dialog(self))
+            except Exception:
+                pass
 
         # populate table placeholder data
         if self.tableWidget:
@@ -694,9 +722,14 @@ class CopilotFormUI(QtWidgets.QWidget):
                 except Exception:
                     pass
                 item0.setCheckState(QtCore.Qt.Unchecked)
-                # preserve the original ordering index so moved items can be reinserted
+                # assign a stable question id so accumulators follow the item when moved
                 try:
-                    item0.setData(QtCore.Qt.UserRole, r)
+                    qid = getattr(self, '_next_question_id', 1)
+                    item0.setData(QtCore.Qt.UserRole, qid)
+                    try:
+                        self._next_question_id = qid + 1
+                    except Exception:
+                        self._next_question_id = qid + 1
                 except Exception:
                     pass
                 item0.setTextAlignment(QtCore.Qt.AlignCenter)
@@ -737,7 +770,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 self.tableWidget.setItemDelegateForColumn(0, self._checkbox_delegate)
                 # adjust column width to fit the checkbox comfortably
                 try:
-                    preferred_col_w = max(72, getattr(self._checkbox_delegate, '_size', 32) + 24)
+                    preferred_col_w = max(72, getattr(self._checkbox_delegate, '_size', 20) + 24)
                     self.tableWidget.setColumnWidth(0, preferred_col_w)
                 except Exception:
                     self.tableWidget.setColumnWidth(0, 72)
@@ -745,12 +778,18 @@ class CopilotFormUI(QtWidgets.QWidget):
                 try:
                     vh = self.tableWidget.verticalHeader()
                     cur = vh.defaultSectionSize()
-                    min_row_h = max(cur, getattr(self._checkbox_delegate, '_size', 32) + 20)
-                    vh.setDefaultSectionSize(min_row_h)
+                    min_row_h = max(cur, getattr(self._checkbox_delegate, '_size', 20) + 20)
+                    try:
+                        vh.setDefaultSectionSize(min_row_h)
+                    except Exception:
+                        pass
                     # apply to current rows as well
                     for r in range(self.tableWidget.rowCount()):
-                        if self.tableWidget.rowHeight(r) < min_row_h:
-                            self.tableWidget.setRowHeight(r, min_row_h)
+                        try:
+                            if self.tableWidget.rowHeight(r) < min_row_h:
+                                self.tableWidget.setRowHeight(r, min_row_h)
+                        except Exception:
+                            pass
                     try:
                         # ensure viewport redraw
                         self.tableWidget.viewport().update()
@@ -791,7 +830,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                     try:
                         ph = self.pickedTable.horizontalHeader()
                         ph.setSectionResizeMode(0, QtWidgets.QHeaderView.Fixed)
-                        ph.resizeSection(0, getattr(self._checkbox_delegate, '_size', 32) + 24)
+                        ph.resizeSection(0, getattr(self._checkbox_delegate, '_size', 20) + 24)
                         ph.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
                         ph.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
                         try:
@@ -872,6 +911,27 @@ class CopilotFormUI(QtWidgets.QWidget):
                                 if getattr(self, 'pickedTable', None) is not None:
                                     r2 = self.pickedTable.rowCount()
                                     self.pickedTable.insertRow(r2)
+                                    # keep picked table row height consistent with checkbox delegate
+                                    try:
+                                        vh2 = self.pickedTable.verticalHeader()
+                                        dsize = None
+                                        try:
+                                            dsize = getattr(self._checkbox_delegate, '_size', None)
+                                        except Exception:
+                                            dsize = None
+                                        if not dsize:
+                                            dsize = 20
+                                        minh = max(vh2.defaultSectionSize(), dsize + 20)
+                                        try:
+                                            vh2.setDefaultSectionSize(minh)
+                                        except Exception:
+                                            pass
+                                        try:
+                                            self.pickedTable.setRowHeight(r2, minh)
+                                        except Exception:
+                                            pass
+                                    except Exception:
+                                        pass
                                     # first column: checkbox (checked) so user can uncheck to move back
                                     i0 = QtWidgets.QTableWidgetItem()
                                     try:
@@ -917,7 +977,7 @@ class CopilotFormUI(QtWidgets.QWidget):
             if getattr(self, 'pickedTable', None) is not None:
                 # apply checkbox delegate and size
                 self.pickedTable.setItemDelegateForColumn(0, self._checkbox_delegate)
-                pref_w = max(72, getattr(self._checkbox_delegate, '_size', 32) + 24)
+                pref_w = max(72, getattr(self._checkbox_delegate, '_size', 20) + 24)
                 self.pickedTable.setColumnWidth(0, pref_w)
 
                 def _move_picked_row_back(row):
@@ -1123,6 +1183,19 @@ class CopilotFormUI(QtWidgets.QWidget):
                             except Exception:
                                 pass
 
+                            # ensure summary timer exists (will be started when recording starts)
+                            try:
+                                if getattr(self, '_summary_timer', None) is None:
+                                    self._summary_timer = QtCore.QTimer(self)
+                                    self._summary_timer.setInterval(60 * 1000)  # 1 minute
+                                    self._summary_timer.setSingleShot(False)
+                                    try:
+                                        self._summary_timer.timeout.connect(self._flush_current_question_summary)
+                                    except Exception:
+                                        pass
+                            except Exception:
+                                pass
+
                             def _on_finished():
                                 try:
                                     self._transcribe_thread.quit()
@@ -1140,6 +1213,15 @@ class CopilotFormUI(QtWidgets.QWidget):
                             except Exception:
                                 pass
                             self._transcribe_thread.start()
+                            # start summary timer when transcription thread starts
+                            try:
+                                if getattr(self, '_summary_timer', None) is not None:
+                                    try:
+                                        self._summary_timer.start()
+                                    except Exception:
+                                        pass
+                            except Exception:
+                                pass
                 except Exception:
                     traceback.print_exc()
             else:
@@ -1159,6 +1241,15 @@ class CopilotFormUI(QtWidgets.QWidget):
                             self._transcribe_worker.stop()
                         except Exception:
                             pass
+                    # stop summary timer when recording stops
+                    try:
+                        if getattr(self, '_summary_timer', None) is not None:
+                            try:
+                                self._summary_timer.stop()
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
                     if getattr(self, '_transcribe_thread', None) is not None:
                         try:
                             self._transcribe_thread.quit()
@@ -1189,7 +1280,37 @@ class CopilotFormUI(QtWidgets.QWidget):
 
     def _on_transcribed_text(self, text: str):
         try:
-            # Prefer appending to STT tab text edit if present
+            # Accumulate transcription for the current topmost question and also append to visible STT area
+            # determine topmost question index (use row 0 as current topmost)
+            top_idx = 0
+            try:
+                # if table exists and has rows, use first non-empty row index as top
+                if getattr(self, 'tableWidget', None) is not None and self.tableWidget.rowCount() > 0:
+                    top_idx = 0
+            except Exception:
+                top_idx = 0
+
+            try:
+                # find qid for current topmost question (checkbox in column 0)
+                qid = None
+                try:
+                    if getattr(self, 'tableWidget', None) is not None and self.tableWidget.rowCount() > 0:
+                        it = self.tableWidget.item(0, 0)
+                        if it is not None:
+                            qid = it.data(QtCore.Qt.UserRole)
+                except Exception:
+                    qid = None
+                if qid is None:
+                    qkey = '__top'
+                else:
+                    qkey = f'q{qid}'
+                acc = self._rec_question_acc.get(qkey, '')
+                acc = (acc + ' ' + text).strip() if acc else text
+                self._rec_question_acc[qkey] = acc
+            except Exception:
+                pass
+
+            # Also append live STT to the realtime display areas (preserve existing behavior)
             if getattr(self, 'sttTextEdit', None) is not None:
                 try:
                     self.sttTextEdit.append(text)
@@ -1203,6 +1324,40 @@ class CopilotFormUI(QtWidgets.QWidget):
             elif getattr(self, 'aiTextEdit', None) is not None:
                 try:
                     self.aiTextEdit.append(text)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _flush_current_question_summary(self):
+        try:
+            # choose target summary widget: prefer timelineTextEdit, then aiTextEdit, then sttTextEdit
+            # force display into the main '智慧摘要' area (timelineTextEdit) if present
+            target = getattr(self, 'timelineTextEdit', None) or getattr(self, 'aiTextEdit', None) or getattr(self, 'sttTextEdit', None)
+            if target is None:
+                return
+            # pick topmost question index
+            # determine qid key for the topmost question
+            qkey = '__top'
+            try:
+                if getattr(self, 'tableWidget', None) is not None and self.tableWidget.rowCount() > 0:
+                    it = self.tableWidget.item(0, 0)
+                    if it is not None:
+                        qid = it.data(QtCore.Qt.UserRole)
+                        if qid is not None:
+                            qkey = f'q{qid}'
+            except Exception:
+                qkey = '__top'
+
+            txt = self._rec_question_acc.get(qkey, '')
+            if txt is None:
+                txt = ''
+            try:
+                # replace summary content with accumulated text
+                target.setPlainText(txt)
+            except Exception:
+                try:
+                    target.setText(txt)
                 except Exception:
                     pass
         except Exception:
@@ -1226,11 +1381,406 @@ class CopilotFormUI(QtWidgets.QWidget):
         except Exception:
             pass
 
+def open_applicant_dialog(parent):
+    dlg = ApplicantDialog(parent)
+    th = FetchThread()
+
+    def on_result(data):
+        try:
+            if isinstance(data, dict):
+                for k in ('items', 'data', 'results', 'applicants'):
+                    if k in data and isinstance(data[k], list):
+                        data = data[k]
+                        break
+                else:
+                    data = [data]
+            if not isinstance(data, list):
+                data = list(data) if data is not None else []
+        except Exception:
+            pass
+        try:
+            dlg.populate(data)
+        except Exception:
+            pass
+
+    def on_error(msg):
+        try:
+            QtWidgets.QMessageBox.warning(parent, '錯誤', f'取得應徵者資料失敗: {msg}')
+        except Exception:
+            pass
+
+    th.result.connect(on_result)
+    th.error.connect(on_error)
+    th.start()
+    if dlg.exec() == QtWidgets.QDialog.Accepted:
+        sel = getattr(dlg, 'selected_applicant_id', None)
+        if not sel:
+            return None
+
+        # store selection on parent and print
+        try:
+            try:
+                setattr(parent, 'selected_applicant_id', sel)
+            except Exception:
+                pass
+            print(f'選取 applicant_id: {sel}')
+        except Exception:
+            pass
+
+        # load applicant view if possible
+        try:
+            import os
+            base = os.environ.get('HRMIS_API_URL')
+            if base and getattr(parent, 'webView', None) is not None:
+                url = base.rstrip('/') + f'/applicant_view/{sel}'
+                try:
+                    parent.webView.setUrl(QtCore.QUrl(url))
+                except Exception:
+                    try:
+                        parent.webView.setHtml(f'<html><body><a href="{url}">{url}</a></body></html>')
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        # determine resume_id from dialog and fetch suggested questions
+        resume_id = None
+        try:
+            for r in range(dlg.table.rowCount()):
+                it = dlg.table.item(r, 0)
+                if it is not None and it.checkState() == QtCore.Qt.Checked:
+                    resume_id = it.data(QtCore.Qt.UserRole + 1)
+                    break
+        except Exception:
+            resume_id = None
+
+        if resume_id:
+            try:
+                import json, urllib.request, os
+                base = os.environ.get('HRMIS_API_URL')
+                qurl = base.rstrip('/') + f'/api/interview_questions?resume_id={resume_id}'
+                try:
+                    req = urllib.request.Request(qurl, headers={'Accept': 'application/json'})
+                    with urllib.request.urlopen(req, timeout=8) as resp:
+                        obj = json.loads(resp.read().decode('utf-8'))
+                except Exception:
+                    obj = None
+            except Exception:
+                obj = None
+
+            suggested = []
+            try:
+                if isinstance(obj, dict):
+                    suggested = obj.get('suggested_questions') or obj.get('suggestedQuestions') or []
+                    if not isinstance(suggested, list):
+                        suggested = []
+                elif isinstance(obj, list):
+                    suggested = obj
+            except Exception:
+                suggested = []
+
+            try:
+                tw = getattr(parent, 'tableWidget', None)
+                if tw is not None:
+                    tw.setRowCount(0)
+                    for q in suggested:
+                        r2 = tw.rowCount()
+                        tw.insertRow(r2)
+                        # ensure row height is at least checkbox/delegate size so checkbox remains consistent
+                        try:
+                            vh = tw.verticalHeader()
+                            delegate_size = None
+                            try:
+                                delegate_size = getattr(self._checkbox_delegate, '_size', None)
+                            except Exception:
+                                delegate_size = None
+                            if delegate_size is None:
+                                delegate_size = 20
+                            min_row_h = max(vh.defaultSectionSize(), delegate_size + 20)
+                            try:
+                                vh.setDefaultSectionSize(min_row_h)
+                            except Exception:
+                                pass
+                            try:
+                                tw.setRowHeight(r2, min_row_h)
+                            except Exception:
+                                pass
+                        except Exception:
+                            pass
+                        i0 = QtWidgets.QTableWidgetItem()
+                        try:
+                            i0.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                        except Exception:
+                            pass
+                        i0.setCheckState(QtCore.Qt.Unchecked)
+                        # assign stable qid to this new question row so accumulation follows it
+                        try:
+                            qid = getattr(self, '_next_question_id', 1)
+                            i0.setData(QtCore.Qt.UserRole, qid)
+                            try:
+                                self._next_question_id = qid + 1
+                            except Exception:
+                                self._next_question_id = qid + 1
+                        except Exception:
+                            pass
+                        tw.setItem(r2, 0, i0)
+                        try:
+                            idx0 = tw.model().index(r2, 0)
+                            tw.model().setData(idx0, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
+                        except Exception:
+                            pass
+                        src = ''
+                        ques = ''
+                        if isinstance(q, dict):
+                            src = q.get('source') or q.get('category') or ''
+                            ques = q.get('question') or q.get('text') or ''
+                        else:
+                            ques = str(q)
+                        tw.setItem(r2, 1, QtWidgets.QTableWidgetItem(str(src)))
+                        it2 = QtWidgets.QTableWidgetItem(str(ques))
+                        it2.setFlags(it2.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
+                        tw.setItem(r2, 2, it2)
+                    try:
+                        tw.resizeRowsToContents()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        return sel
+    return None
+
+class FetchThread(QtCore.QThread):
+    result = QtCore.Signal(object)
+    error = QtCore.Signal(str)
+    def run(self):
+        try:
+            try:
+                from dotenv import load_dotenv
+                load_dotenv()
+            except Exception:
+                pass
+            import os, json, urllib.request
+            base = os.environ.get('HRMIS_API_URL')
+            if not base:
+                self.error.emit('HRMIS_API_URL not configured in environment')
+                return
+            url = base.rstrip('/') + '/api/applicants/getReadyApplicant'
+            req = urllib.request.Request(url, headers={'Accept': 'application/json'})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                body = resp.read().decode('utf-8')
+                data = json.loads(body)
+        except Exception as e:
+            try:
+                import traceback; traceback.print_exc()
+            except Exception:
+                pass
+            try:
+                self.error.emit(str(e))
+            except Exception:
+                pass
+            return
+        if isinstance(data, dict) and 'data' in data:
+            data = data.get('data')
+        try:
+            self.result.emit(data)
+        except Exception:
+            pass
+
+
+class ApplicantDialog(QtWidgets.QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('選擇應徵者')
+        self.resize(700, 420)
+        # match dialog fonts to parent if available
+        try:
+            src_font = None
+            if parent is not None:
+                # prefer parent's main table font if available (typically larger)
+                try:
+                    tw = getattr(parent, 'tableWidget', None)
+                    if tw is not None:
+                        tf = tw.font()
+                        if getattr(tf, 'pointSize', lambda: 0)() > 0:
+                            src_font = QtGui.QFont(tf)
+                except Exception:
+                    src_font = None
+                # fallback to parent's font
+                if src_font is None:
+                    try:
+                        pf = parent.font()
+                        if getattr(pf, 'pointSize', lambda: 0)() > 0:
+                            src_font = QtGui.QFont(pf)
+                    except Exception:
+                        src_font = None
+            # final fallback: default application font
+            if src_font is None:
+                try:
+                    src_font = QtGui.QApplication.font()
+                except Exception:
+                    try:
+                        src_font = QtGui.QFont()
+                    except Exception:
+                        src_font = None
+            if src_font is not None:
+                try:
+                    self.setFont(src_font)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        layout = QtWidgets.QVBoxLayout(self)
+        self.table = QtWidgets.QTableWidget(self)
+        # ensure table font matches dialog/parent
+        try:
+            tf = self.font()
+            if tf is not None:
+                try:
+                    self.table.setFont(QtGui.QFont(tf))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        self.table.setColumnCount(4)
+        self.table.setHorizontalHeaderLabels(['選擇', '部門', '職位', '應徵者姓名'])
+        h = self.table.horizontalHeader()
+        try:
+            # set header font to match dialog font
+            try:
+                hf = QtGui.QFont(self.font())
+                h.setFont(hf)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        h.setSectionResizeMode(0, QtWidgets.QHeaderView.Fixed)
+        h.resizeSection(0, 72)
+        h.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(3, QtWidgets.QHeaderView.Stretch)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        layout.addWidget(self.table)
+        btns = QtWidgets.QHBoxLayout()
+        btns.addStretch(1)
+        self.cancelBtn = QtWidgets.QPushButton('取消', self)
+        self.okBtn = QtWidgets.QPushButton('確定', self)
+        btns.addWidget(self.cancelBtn)
+        btns.addWidget(self.okBtn)
+        layout.addLayout(btns)
+        self.cancelBtn.clicked.connect(self.reject)
+        self.okBtn.clicked.connect(self._on_ok)
+        self.table.itemChanged.connect(self._on_item_changed)
+        self.selected_applicant_id = None
+        # apply dialog/font sizing to buttons and row heights
+        try:
+            tf = self.font()
+            if tf is not None:
+                try:
+                    self.cancelBtn.setFont(QtGui.QFont(tf))
+                    self.okBtn.setFont(QtGui.QFont(tf))
+                except Exception:
+                    pass
+                try:
+                    fm = QtGui.QFontMetrics(tf)
+                    h = fm.height() + 12
+                    vh = self.table.verticalHeader()
+                    try:
+                        vh.setDefaultSectionSize(h)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def populate(self, items):
+        try:
+            if not items:
+                self.table.setRowCount(0)
+                return
+            self.table.setRowCount(0)
+            for it in items:
+                r = self.table.rowCount()
+                self.table.insertRow(r)
+                cb = QtWidgets.QTableWidgetItem()
+                cb.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                cb.setCheckState(QtCore.Qt.Unchecked)
+                applicant_id = None
+                resume_id = None
+                job_title = ''
+                department_name = ''
+                full_name = ''
+                if isinstance(it, dict):
+                    applicant_id = it.get('applicant_id')
+                    resume_id = it.get('resume_id') or it.get('resumeId')
+                    job_title = it.get('job_title') or ''
+                    department_name = it.get('department_name') or ''
+                    full_name = it.get('full_name') or ''
+                # fallback to other common keys
+                if not applicant_id and isinstance(it, dict):
+                    applicant_id = it.get('id')
+
+                # store applicant_id and resume_id on item roles
+                try:
+                    cb.setData(QtCore.Qt.UserRole, applicant_id)
+                    cb.setData(QtCore.Qt.UserRole + 1, resume_id)
+                except Exception:
+                    pass
+                cb.setTextAlignment(QtCore.Qt.AlignCenter)
+                self.table.setItem(r, 0, cb)
+                # ensure model's CheckStateRole is set so delegate shows correctly
+                try:
+                    idx0 = self.table.model().index(r, 0)
+                    self.table.model().setData(idx0, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
+                except Exception:
+                    pass
+
+                self.table.setItem(r, 1, QtWidgets.QTableWidgetItem(str(department_name)))
+                self.table.setItem(r, 2, QtWidgets.QTableWidgetItem(str(job_title)))
+                self.table.setItem(r, 3, QtWidgets.QTableWidgetItem(str(full_name)))
+        except Exception:
+            pass
+
+    def _on_item_changed(self, item):
+        try:
+            if item is None or item.column() != 0:
+                return
+            if item.checkState() == QtCore.Qt.Checked:
+                self.table.blockSignals(True)
+                try:
+                    for r in range(self.table.rowCount()):
+                        if r == item.row():
+                            continue
+                        it = self.table.item(r, 0)
+                        if it is not None and it.checkState() == QtCore.Qt.Checked:
+                            it.setCheckState(QtCore.Qt.Unchecked)
+                finally:
+                    self.table.blockSignals(False)
+        except Exception:
+            pass
+
+    def _on_ok(self):
+        try:
+            checked = []
+            for r in range(self.table.rowCount()):
+                it = self.table.item(r, 0)
+                if it is not None and it.checkState() == QtCore.Qt.Checked:
+                    checked.append(it)
+            if len(checked) != 1:
+                QtWidgets.QMessageBox.warning(self, '錯誤', '請只選擇一位應徵者。')
+                return
+            self.selected_applicant_id = checked[0].data(QtCore.Qt.UserRole)
+            self.accept()
+        except Exception:
+            QtWidgets.QMessageBox.warning(self, '錯誤', '處理選擇時發生錯誤')
+
 if __name__ == '__main__':
     app = QtWidgets.QApplication([])
 
     class LoginDialog(QtWidgets.QDialog):
-        def __init__(self, parent=None):
+        def __init__(self, parent=None, validate_callback=None):
             super().__init__(parent)
             self.setWindowTitle('登入')
             self.setModal(True)
@@ -1339,11 +1889,19 @@ if __name__ == '__main__':
             main.addLayout(btns)
 
             # behavior
-            self.okBtn.clicked.connect(self.accept)
+            self._validator = validate_callback
+            self.okBtn.clicked.connect(self._on_ok)
             self.cancelBtn.clicked.connect(self.reject)
             self.showPwBtn.toggled.connect(self._on_toggle_showpw)
             self.userEdit.returnPressed.connect(self.pwEdit.setFocus)
-            self.pwEdit.returnPressed.connect(self.accept)
+            self.pwEdit.returnPressed.connect(self._on_ok)
+
+            # loading indicator (hidden by default)
+            self.loadingLabel = QtWidgets.QLabel('驗證中…', self)
+            self.loadingLabel.setStyleSheet('color: #666666;')
+            self.loadingLabel.setAlignment(QtCore.Qt.AlignCenter)
+            self.loadingLabel.hide()
+            main.addWidget(self.loadingLabel)
 
             # default focus
             self.userEdit.setFocus()
@@ -1355,25 +1913,111 @@ if __name__ == '__main__':
         def credentials(self):
             return self.userEdit.text().strip(), self.pwEdit.text()
 
-    def validate_credentials(username: str, password: str) -> bool:
-        return username == 'admin' and password == 'password'
+        def _on_ok(self):
+            username, password = self.credentials()
+            if not self._validator:
+                # no validator provided: accept immediately
+                self.user_payload = {}
+                self.accept()
+                return
+            # disable inputs and show loading
+            self.okBtn.setEnabled(False)
+            self.cancelBtn.setEnabled(False)
+            self.userEdit.setEnabled(False)
+            self.pwEdit.setEnabled(False)
+            self.showPwBtn.setEnabled(False)
+            self.rememberChk.setEnabled(False)
+            self.loadingLabel.show()
 
-    # show login dialog until valid credentials or user cancels
-    while True:
-        dlg = LoginDialog()
-        if dlg.exec() != QtWidgets.QDialog.Accepted:
-            # user cancelled login
-            raise SystemExit(0)
-        username, password = dlg.credentials()
-        if validate_credentials(username, password):
-            break
-        else:
-            QtWidgets.QMessageBox.warning(None, '登入失敗', '帳號或密碼錯誤，請重試。')
+            # start background thread to validate credentials
+            class ValidatorThread(QtCore.QThread):
+                result = QtCore.Signal(bool, object)
+                def __init__(self, u, p, validator):
+                    super().__init__()
+                    self.u = u
+                    self.p = p
+                    self.validator = validator
+                def run(self):
+                    try:
+                        ok, payload_or_msg = self.validator(self.u, self.p)
+                    except Exception as e:
+                        ok, payload_or_msg = False, str(e)
+                    self.result.emit(ok, payload_or_msg)
+
+            self._validator_thread = ValidatorThread(username, password, self._validator)
+            self._validator_thread.result.connect(self._on_validation_done)
+            self._validator_thread.finished.connect(self._validator_thread.deleteLater)
+            self._validator_thread.start()
+
+        def _on_validation_done(self, ok: bool, payload_or_msg):
+            # restore UI
+            try:
+                self.okBtn.setEnabled(True)
+                self.cancelBtn.setEnabled(True)
+                self.userEdit.setEnabled(True)
+                self.pwEdit.setEnabled(True)
+                self.showPwBtn.setEnabled(True)
+                self.rememberChk.setEnabled(True)
+            except Exception:
+                pass
+            self.loadingLabel.hide()
+            if ok:
+                self.user_payload = payload_or_msg or {}
+                self.accept()
+            else:
+                msg = str(payload_or_msg) if payload_or_msg else '帳號或密碼錯誤，請重試。'
+                QtWidgets.QMessageBox.warning(self, '登入失敗', msg)
+
+    def validate_credentials(username: str, password: str):
+        """Validate against remote HRMIS API defined in HRMIS_API_URL (.env).
+        Returns (True, payload) on success, or (False, error_message) on failure.
+        """
+        try:
+            from dotenv import load_dotenv
+            load_dotenv()
+        except Exception:
+            pass
+        import json
+        try:
+            base = os.environ.get('HRMIS_API_URL')
+            if not base:
+                return False, 'HRMIS_API_URL not configured in environment (.env)'
+            url = base.rstrip('/') + '/api/users/logincheck'
+            data = json.dumps({'username': username, 'password': password}).encode('utf-8')
+            import urllib.request, urllib.error
+            req = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                body = resp.read().decode('utf-8')
+                obj = json.loads(body)
+                ok = bool(obj.get('checkresult', False))
+                payload = obj.get('payload') if ok else None
+                return ok, payload
+        except urllib.error.HTTPError as e:
+            try:
+                msg = e.read().decode('utf-8')
+            except Exception:
+                msg = str(e)
+            return False, f'HTTP error: {msg}'
+        except Exception as e:
+            return False, str(e)
+
+
+    # show login dialog (dialog itself validates and stays open on failure)
+    dlg = LoginDialog(validate_callback=validate_credentials)
+    if dlg.exec() != QtWidgets.QDialog.Accepted:
+        # user cancelled login
+        raise SystemExit(0)
+    username, password = dlg.credentials()
+    user_payload = getattr(dlg, 'user_payload', {}) or {}
 
     w = CopilotFormUI()
-    # attach credentials to the main window for downstream use
+    # attach credentials and returned payload to the main window for downstream use
     w.username = username
     w.password = password
+    try:
+        w.user_payload = user_payload
+    except Exception:
+        w.user_payload = {}
     # Try to auto-configure AzureConversationTranscriber from environment variables
     try:
         from dotenv import load_dotenv
@@ -1398,5 +2042,5 @@ if __name__ == '__main__':
         # azure_stt import may fail if SDK missing — just continue without transcriber
         print('azure_stt not available; run without automatic transcriber configuration.')
 
-    w.show()
+    w.showMaximized()
     app.exec()
