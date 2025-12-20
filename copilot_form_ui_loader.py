@@ -19,7 +19,7 @@ class CopilotFormUI(QtWidgets.QWidget):
 
     def _flush_done_handler(self, ok: bool, mp3_path: str = None):
         try:
-            print(f"INFO: _flush_done_handler invoked - ok={ok}, mp3_path={mp3_path}")
+            logger.info(f"INFO: _flush_done_handler invoked - ok={ok}, mp3_path={mp3_path}")
 
             # early return, flushBtn存在時才處理
             # if there is no flush button, nothing to update
@@ -30,10 +30,10 @@ class CopilotFormUI(QtWidgets.QWidget):
             if ok:
                 self.flushBtn.setText('完成')
                 if mp3_path:
-                    print(f'已產生: {mp3_path}')
+                    logger.info(f'已產生: {mp3_path}')
             else:
                 self.flushBtn.setText('失敗')
-                print('未能確認輸出檔案，請檢查 console 與 mp3/ 目錄')
+                logger.error('未能確認輸出檔案，請檢查 console 與 mp3/ 目錄')
         except Exception:
             logger.exception("_flush_done_handler: unexpected error")
 
@@ -134,7 +134,8 @@ class CopilotFormUI(QtWidgets.QWidget):
                                 except Exception:
                                     logger.exception("generateBtn: setParent to summaryTab failed")
                         except Exception:
-                            pass
+                            logger.exception("generateBtn: setParent to summaryTab failed")
+
                         gen_layout.addWidget(self.generateBtn)
                     # add a Flush button to trigger current recording flush (non-blocking)
                     self.summaryTabLayout.addLayout(gen_layout)
@@ -379,7 +380,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                             title_label.setPixmap(pix)
                 else:
                     # no logo file found; keep existing text
-                    pass
+                    logger.info("No logo file found; keeping title text.")
         except Exception:
             logger.exception("title_label: unexpected error during logo handling")
         # digital time display (QLCDNumber) next to REC
@@ -796,7 +797,7 @@ class CopilotFormUI(QtWidgets.QWidget):
             try:
                 self.selectApplicantBtn.clicked.connect(lambda: open_applicant_dialog(self))
             except Exception:
-                pass
+                logger.exception("selectApplicantBtn: connecting clicked signal failed")
 
         # populate table placeholder data
         if self.tableWidget:
@@ -804,14 +805,14 @@ class CopilotFormUI(QtWidgets.QWidget):
                 # disable in-place editing for the main table; delegate handles checkbox interaction
                 self.tableWidget.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
             except Exception:
-                pass
+                logger.exception("tableWidget: setEditTriggers NoEditTriggers failed")
             for r in range(self.tableWidget.rowCount()):
                 item0 = QtWidgets.QTableWidgetItem()
                 # make checkbox item user-checkable so delegate and model updates work
                 try:
                     item0.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
                 except Exception:
-                    pass
+                    logger.exception("tableWidget: setting item0 flags failed")
                 item0.setCheckState(QtCore.Qt.Unchecked)
                 # assign a stable question id so accumulators follow the item when moved
 
@@ -823,7 +824,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                     except Exception:
                         self._next_question_id = qid + 1
                 except Exception:
-                    pass
+                    logger.exception("tableWidget: setting _next_question_id failed")
                 
                 item0.setTextAlignment(QtCore.Qt.AlignCenter)
                 self.tableWidget.setItem(r, 0, item0)
@@ -832,7 +833,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                     idx0 = self.tableWidget.model().index(r, 0)
                     self.tableWidget.model().setData(idx0, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
                 except Exception:
-                    pass
+                    logger.exception("tableWidget: setting check state failed")
 
                 item1 = QtWidgets.QTableWidgetItem('追問')
                 item1.setFlags(item1.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
@@ -1343,7 +1344,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                             self._transcribe_thread.started.connect(self._transcribe_worker.run)
                             # connect to UI update slot
                             try:
-                                self._transcribe_worker.transcribed.connect(self._on_transcribed_text)
+                                self._transcribe_worker.TranscribeWorker_Transcribed_Signal.connect(self._on_transcribed_text)
                             except Exception:
                                 pass
 
@@ -1356,38 +1357,40 @@ class CopilotFormUI(QtWidgets.QWidget):
                                     try:
                                         self._summary_timer.timeout.connect(self._flush_current_question_summary)
                                     except Exception:
-                                        pass
+                                        logger.exception("Failed to connect summary timer timeout signal")
                             except Exception:
-                                pass
+                                logger.exception("Failed to ensure summary timer exists")
 
-                            def _on_finished():
+                            def _transcribeworker_on_finished():
                                 try:
                                     self._transcribe_thread.quit()
                                 except Exception:
-                                    pass
+                                    logger.exception("transcribe worker: quitting thread failed")
                                 try:
                                     self._transcribe_thread.wait(2000)
                                 except Exception:
-                                    pass
+                                    logger.exception("transcribe worker: waiting for thread failed")
                                 self._transcribe_worker = None
                                 self._transcribe_thread = None
 
                             try:
-                                self._transcribe_worker.finished.connect(_on_finished)
+                                self._transcribe_worker.TranscribeWorker_FinishedSignal.connect(_transcribeworker_on_finished)
                             except Exception:
-                                pass
+                                logger.exception("Failed to connect finished signal from transcribe worker")
+
                             self._transcribe_thread.start()
+                            
                             # start summary timer when transcription thread starts
                             try:
                                 if getattr(self, '_summary_timer', None) is not None:
                                     try:
                                         self._summary_timer.start()
                                     except Exception:
-                                        pass
+                                        logger.exception("Failed to start summary timer")
                             except Exception:
-                                pass
+                                logger.exception("Failed to check or start summary timer")
                 except Exception:
-                    traceback.print_exc()
+                    logger.exception("Failed to start transcription thread")
             else:
                 if getattr(self, '_rec_update_timer', None) is not None:
                     self._rec_update_timer.stop()
@@ -1401,11 +1404,11 @@ class CopilotFormUI(QtWidgets.QWidget):
                                 st.unpolish(self.recDisplay)
                                 st.polish(self.recDisplay)
                             except Exception:
-                                pass
+                                logger.exception("Failed to unpolish/polish recDisplay style")
                         except Exception:
-                            pass
+                            logger.exception("Failed to set recording property on recDisplay")
                 except Exception:
-                    pass
+                    logger.exception("Failed to revert recDisplay to stopped state")
 
                 # stop transcription worker if exists
                 try:
@@ -1413,28 +1416,28 @@ class CopilotFormUI(QtWidgets.QWidget):
                         try:
                             self._transcribe_worker.stop()
                         except Exception:
-                            pass
+                            logger.exception("Failed to stop transcribe worker")
                     # stop summary timer when recording stops
                     try:
                         if getattr(self, '_summary_timer', None) is not None:
                             try:
                                 self._summary_timer.stop()
                             except Exception:
-                                pass
+                                logger.exception("Failed to stop summary timer")
                     except Exception:
-                        pass
+                        logger.exception("Failed to check or stop summary timer")
                     if getattr(self, '_transcribe_thread', None) is not None:
                         try:
                             self._transcribe_thread.quit()
                             self._transcribe_thread.wait(2000)
                         except Exception:
-                            pass
+                            logger.exception("Failed to quit/wait transcribe thread")
                     self._transcribe_worker = None
                     self._transcribe_thread = None
                 except Exception:
-                    pass
+                    logger.exception("Failed to clean up transcribe worker and thread")
         except Exception:
-            pass
+            logger.exception("Failed to clean up transcribe worker and thread")
         # no popup: keep REC toggle silent
 
     def _update_rec_time(self):
@@ -1447,9 +1450,9 @@ class CopilotFormUI(QtWidgets.QWidget):
                 try:
                     self.recDisplay.display(f"{h:02d}:{m:02d}:{s:02d}")
                 except Exception:
-                    pass
+                    logger.exception("Failed to update recDisplay with elapsed time")
         except Exception:
-            pass
+            logger.exception("Failed to update recording elapsed time")
 
     def _on_transcribed_text(self, text: str):
         try:
@@ -1481,26 +1484,26 @@ class CopilotFormUI(QtWidgets.QWidget):
                 acc = (acc + ' ' + text).strip() if acc else text
                 self._rec_question_acc[qkey] = acc
             except Exception:
-                pass
+                logger.exception("Failed to accumulate transcribed text for current question")
 
             # Also append live STT to the realtime display areas (preserve existing behavior)
             if getattr(self, 'sttTextEdit', None) is not None:
                 try:
                     self.sttTextEdit.append(text)
                 except Exception:
-                    pass
+                    logger.exception("Failed to append text to sttTextEdit")
             elif getattr(self, 'timelineTextEdit', None) is not None:
                 try:
                     self.timelineTextEdit.append(text)
                 except Exception:
-                    pass
+                    logger.exception("Failed to append text to timelineTextEdit")
             elif getattr(self, 'aiTextEdit', None) is not None:
                 try:
                     self.aiTextEdit.append(text)
                 except Exception:
-                    pass
+                    logger.exception("Failed to append text to aiTextEdit")
         except Exception:
-            pass
+            logger.exception("Failed to handle transcribed text")
 
     def _flush_current_question_summary(self):
         try:
@@ -1532,9 +1535,9 @@ class CopilotFormUI(QtWidgets.QWidget):
                 try:
                     target.setText(txt)
                 except Exception:
-                    pass
+                    logger.exception("Failed to set text on target summary widget")
         except Exception:
-            pass
+            logger.exception("Failed to flush current question summary")
 
     def _show_question_content_by_widget(self, table: QtWidgets.QTableWidget, btn: QtWidgets.QPushButton):
         try:
@@ -1546,7 +1549,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                         row = r
                         break
                 except Exception:
-                    pass
+                    logger.exception("Failed to find row containing button")
             if row is None:
                 # fallback: try find by objectName
                 for r in range(table.rowCount()):
@@ -1556,7 +1559,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                             row = r
                             break
                     except Exception:
-                        pass
+                        logger.exception("Failed to find row containing button")
 
             qid = None
             try:
@@ -1594,7 +1597,7 @@ class CopilotFormUI(QtWidgets.QWidget):
             try:
                 QtWidgets.QMessageBox.information(self, '內容', self._rec_question_acc.get('__top', '') or '')
             except Exception:
-                pass
+                logger.exception("Failed to show information message box for question content")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1603,7 +1606,7 @@ class CopilotFormUI(QtWidgets.QWidget):
             try:
                 self._row_resize_timer.start()
             except Exception:
-                pass
+                logger.exception("Failed to start row resize timer")
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -1612,7 +1615,7 @@ class CopilotFormUI(QtWidgets.QWidget):
             if event.type() == QtCore.QEvent.WindowStateChange and getattr(self, '_row_resize_timer', None) is not None:
                 self._row_resize_timer.start()
         except Exception:
-            pass
+            logger.exception("Failed to start row resize timer")
 
 def open_applicant_dialog(parent):
     dlg = ApplicantDialog(parent)
@@ -1630,17 +1633,17 @@ def open_applicant_dialog(parent):
             if not isinstance(data, list):
                 data = list(data) if data is not None else []
         except Exception:
-            pass
+            logger.exception("Failed to normalize result data")
         try:
             dlg.populate(data)
         except Exception:
-            pass
+            logger.exception("Failed to populate applicant dialog")
 
     def on_error(msg):
         try:
             QtWidgets.QMessageBox.warning(parent, '錯誤', f'取得應徵者資料失敗: {msg}')
         except Exception:
-            pass
+            logger.exception("Failed to show warning message box for applicant data retrieval error")
 
     th.result.connect(on_result)
     th.error.connect(on_error)
@@ -1655,10 +1658,10 @@ def open_applicant_dialog(parent):
             try:
                 setattr(parent, 'selected_applicant_id', sel)
             except Exception:
-                pass
+                logger.exception("Failed to store selected applicant ID on parent")
             print(f'選取 applicant_id: {sel}')
         except Exception:
-            pass
+            logger.exception("Failed to print selected applicant ID")
 
         # load applicant view if possible
         try:
@@ -1672,9 +1675,9 @@ def open_applicant_dialog(parent):
                     try:
                         parent.webView.setHtml(f'<html><body><a href="{url}">{url}</a></body></html>')
                     except Exception:
-                        pass
+                        logger.exception("Failed to set HTML on webView with fallback link")
         except Exception:
-            pass
+            logger.exception("Failed to load applicant view URL")
 
         # determine resume_id from dialog and fetch suggested questions
         resume_id = None
@@ -1755,13 +1758,13 @@ def open_applicant_dialog(parent):
                             except Exception:
                                 self._next_question_id = qid + 1
                         except Exception:
-                            pass
+                            logger.exception("Failed to assign question ID to suggested question row")
                         tw.setItem(r2, 0, i0)
                         try:
                             idx0 = tw.model().index(r2, 0)
                             tw.model().setData(idx0, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
                         except Exception:
-                            pass
+                            logger.exception("Failed to set check state on suggested question row")
                         src = ''
                         ques = ''
                         if isinstance(q, dict):
@@ -1781,13 +1784,13 @@ def open_applicant_dialog(parent):
                             b.clicked.connect(partial(parent._show_question_content_by_widget, tw, b))
                             tw.setCellWidget(r2, 3, b)
                         except Exception:
-                            pass
+                            logger.exception("Failed to add content button for suggested question row")
                     try:
                         tw.resizeRowsToContents()
                     except Exception:
-                        pass
+                        logger.exception("Failed to resize rows to contents")
             except Exception:
-                pass
+                logger.exception("Failed to populate suggested questions table")
 
         return sel
     return None
@@ -1803,9 +1806,9 @@ if __name__ == '__main__':
                 with open(qss_path, 'r', encoding='utf-8') as _f:
                     app.setStyleSheet(_f.read())
             except Exception:
-                pass
+                logger.exception("Failed to load QSS styles")
     except Exception:
-        pass
+        logger.exception("Failed to check or load QSS styles")
 
     from LoginDialog import LoginDialog
 
@@ -1837,22 +1840,22 @@ if __name__ == '__main__':
         key = os.environ.get('AZURE_SPEECH_KEY')
         region = os.environ.get('AZURE_REGION')
         
-        print(f'AZURE_SPEECH_KEY: {"set" if key else "not set"}')
-        print(f'AZURE_REGION: {"set" if region else "not set"}')
+        logger.info(f'AZURE_SPEECH_KEY: {"set" if key else "not set"}')
+        logger.info(f'AZURE_REGION: {"set" if region else "not set"}')
         
         if key and region:
             try:
                 copilotFormObject.azure_transcriber = AzureConversationTranscriber(key=key, region=region, language=LanguageCode.ZH_TW)
-                print('Azure transcriber configured from environment.')
+                logger.info('Azure transcriber configured from environment.')
             except Exception:
-                print('Failed to initialize AzureConversationTranscriber (check SDK and credentials).')
+                logger.exception("Failed to initialize AzureConversationTranscriber (check SDK and credentials).")
         else:
-            print('Environment variables AZURE_SPEECH_KEY/AZURE_REGION not set; assign w.azure_transcriber manually.')
+            logger.warning('Environment variables AZURE_SPEECH_KEY/AZURE_REGION not set; assign w.azure_transcriber manually.')
 
 
     except Exception:
         # azure_stt import may fail if SDK missing — just continue without transcriber
-        print('azure_stt not available; run without automatic transcriber configuration.')
+        logger.warning('azure_stt not available; run without automatic transcriber configuration.')
 
     copilotFormObject.showMaximized()
     app.exec()
