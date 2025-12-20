@@ -1,0 +1,93 @@
+/* Centralized button styles for RecruitCopilot */
+
+/* General button fallback (no large global min-height) */
+QPushButton {
+  background-color: #1976d2;
+  color: white;
+  border-radius: 8px;
+  padding: 6px 12px;
+  border: none;
+}
+QPushButton:hover { background-color: #2a79c6; }
+
+/* Make primary action buttons larger while keeping most buttons compact */
+QPushButton#passBtn, QPushButton#rejectBtn, QPushButton#recBtn {
+  min-height: 40px;
+  padding: 6px 14px;
+}
+
+/* Action buttons */
+QPushButton#passBtn { background-color: #2e7d32; }
+QPushButton#passBtn:hover { background-color: #43a047; }
+
+QPushButton#rejectBtn { background-color: #d32f2f; }
+QPushButton#rejectBtn:hover { background-color: #ef5350; }
+
+QPushButton#recBtn { background-color: #f5f7f9; color: #222222; }
+QPushButton#recBtn:hover { background-color: #e9eef5; }
+
+QPushButton#generateBtn { background-color: #1565c0; }
+QPushButton#generateBtn:hover { background-color: #2a79c6; }
+
+QPushButton#selectApplicantBtn { background-color: #1976d2; }
+
+/* Keep generate and table-content buttons compact like selectApplicantBtn */
+QPushButton#generateBtn, QPushButton#selectApplicantBtn, QPushButton#flushBtn, QPushButton[objectName^="contentBtn"] {
+  min-height: 28px;
+  padding: 4px 10px;
+}
+
+/* Small utility buttons */
+QPushButton#showPwBtn { border: 1px solid #d0d7e3; border-radius:4px; background: transparent; color: #333333; }
+
+/* Login dialog buttons */
+/* Make dialog buttons more compact (override general QPushButton min-height) */
+QDialog QPushButton { min-height: 0px; padding:6px 10px; margin:2px; }
+QDialog QPushButton#ok { background-color: #1565c0; color: white; padding:6px 12px; border-radius:6px; }
+QDialog QPushButton#ok:hover { background-color: #2a79c6; }
+QDialog QPushButton#cancel { background-color: transparent; color: #333333; padding:6px 12px; border:none; }
+
+/* Table cell small content buttons */
+QPushButton[objectName^="contentBtn"] { min-width: 84px; }
+
+/* Tabs */
+QTabBar::tab { padding: 4px 6px; font-size: 18px; }
+QTabBar::tab:selected { background: #d6eaf8; }
+QTabBar::tab:!selected { background: transparent; }
+
+/* Headers */
+QHeaderView::section { background-color: #d6eaf8; }
+
+/* Group boxes */
+QGroupBox#passRejectPanel { background-color: #ffffff; border: 1px solid #e6e6e6; border-radius:8px; padding:4px; }
+
+/* Rec display (use property 'recording' to switch color) */
+QLCDNumber#recTimeDisplay { color: #777777; background: transparent; }
+QLCDNumber#recTimeDisplay[recording="true"] { color: #d32f2f; }
+
+/* Score label */
+QLabel#scoreValueLabel { color: #d32f2f; }
+
+/* Login dialog basics (moved from inline styles) */
+QDialog { background-color: #ffffff; }
+QLabel#title { font-size:18pt; font-weight:600; color: #1b4f8a; }
+QLineEdit { padding: 6px; border: 1px solid #d0d7e3; border-radius:4px; }
+QLabel#loadingLabel { color: #666666; }
+
+/* Styles extracted from bak/copilot_form.py */
+QLabel#titleLabel { font-size:22px; font-weight:600; }
+QLabel#scoreValueLabel { font-size:28px; font-weight:700; border:1px solid #333; padding:6px; background:#fff; }
+QPushButton#recBtn { background:#f5f7f9; color:#222222; font-weight:700; border-radius:20px; padding:8px 16px; }
+QLabel#personLabel { font-size:20px; font-weight:600; }
+QLabel#midHeader { font-size:18px; font-weight:600; }
+QLabel#timeLabel { font-size:14px; font-weight:600; }
+
+/* Make table headers match the table content font size (table content uses 14pt) */
+QHeaderView::section { font-size: 14pt; }
+
+/* Overrides for auto-generated UI in try/ (do not edit generated files) */
+/* Target label in try/Main_UI_ui.py: gridLayoutWidget_2 -> QLabel objectName 'label' */
+#gridLayoutWidget_2 QLabel#label { background: #333; color: white; }
+
+/* Target label in try/Main_UI_Operation_ui.py: gridLayoutWidget_2 -> QLabel objectName 'label' */
+#gridLayoutWidget_2 QLabel#label { background: #333; color: white; }

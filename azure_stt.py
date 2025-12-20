@@ -5,8 +5,12 @@ import azure.cognitiveservices.speech as speechsdk
 import os
 import speech_recognition as sr # 僅用於列出設備
 import time
+from datetime import datetime
 import threading
 import wave
+from enum import Enum
+import json
+import uuid # 用於生成 Conversation ID
 
 try:
     import pyaudio
@@ -16,9 +20,7 @@ try:
     from pydub import AudioSegment
 except Exception:
     AudioSegment = None
-from enum import Enum
-import json
-import uuid # 用於生成 Conversation ID
+
 
 # --- 1. 定義語系列舉 (重用) ---
 class LanguageCode(Enum):
@@ -99,25 +101,26 @@ class AzureConversationTranscriber:
         def transcribing_cb(evt: speechsdk.SpeechRecognitionEventArgs):
             # 嘗試從 properties 取得 speaker id，若無則從 raw JSON 抓取
             speaker_id = None
+            raw = None
             try:
-                speaker_id = evt.result.properties.get(
-                    speechsdk.PropertyId.SpeechServiceResponse_ConversationSpeakerId
-                )
-            except Exception:
-                try:
-                    speaker_id = evt.result.properties.get(
-                        speechsdk.PropertyId.SpeechServiceResponse_SpeakerId
-                    )
-                except Exception:
-                    speaker_id = None
-
-            # 也印出原始 JSON（若有）以便了解中間結果是否包含 speaker info
-            try:
-                raw = evt.result.json
+                # some SDK events provide raw JSON
+                raw = getattr(evt.result, 'json', None)
             except Exception:
                 raw = None
+            try:
+                # prefer ConversationSpeakerId then SpeakerId property
+                try:
+                    speaker_id = evt.result.properties.get(speechsdk.PropertyId.SpeechServiceResponse_ConversationSpeakerId)
+                except Exception:
+                    speaker_id = None
+                if not speaker_id:
+                    try:
+                        speaker_id = evt.result.properties.get(speechsdk.PropertyId.SpeechServiceResponse_SpeakerId)
+                    except Exception:
+                        speaker_id = None
+            except Exception:
+                speaker_id = None
 
-            # 若 properties 與 evt.result.text 都不可用，嘗試從 raw JSON 取 SpeakerId
             if not speaker_id and raw:
                 try:
                     jr = json.loads(raw)
@@ -127,7 +130,7 @@ class AzureConversationTranscriber:
 
             #print(f"[TRANSCRIBING] Reason={evt.result.reason} Speaker={speaker_id or 'Unknown'} Text={evt.result.text}")
             #if raw:
-                #print("[TRANSCRIBING RAW JSON]:", raw)
+            #    print("[TRANSCRIBING RAW JSON]:", raw)
 
         def transcribed_cb(evt: speechsdk.SpeechRecognitionEventArgs):
             """已轉錄的回調函數 (最終確定的結果) - 更詳細的日誌輸出"""
@@ -231,141 +234,48 @@ class AzureConversationTranscriber:
 
         # 若可用，啟動背景錄音執行緒，將麥克風聲音錄下並在結束後儲存為 mp3（若可用）或 wav
         recording_event = threading.Event()
-        recorded_filepath = None
-
-        def _background_record_to_file(out_basename=None, stop_event: threading.Event = None):
-            """使用 PyAudio 以 blocking loop 錄音，直到 stop_event 被 set()，然後寫出 wav，並嘗試轉成 mp3（若 pydub 可用）。"""
-            if pyaudio is None:
-                print("⚠️ PyAudio 未安裝，無法錄製音檔。若要錄音請安裝 pyaudio。")
-                return None
-            pa = pyaudio.PyAudio()
-            # 使用系統預設輸入設備
-            FORMAT = pyaudio.paInt16
-            CHANNELS = 1
-            RATE = 16000
-            CHUNK = 1024
-
-            try:
-                stream = pa.open(format=FORMAT,
-                                 channels=CHANNELS,
-                                 rate=RATE,
-                                 input=True,
-                                 frames_per_buffer=CHUNK)
-            except Exception as e:
-                print(f"⚠️ 無法開啟麥克風錄音串流: {e}")
-                pa.terminate()
-                return None
-
-            # prepare output directory
-            mp3_dir = os.path.join(os.path.dirname(__file__), 'mp3')
-            try:
-                os.makedirs(mp3_dir, exist_ok=True)
-            except Exception:
-                pass
-
-            # compute chunks per segment for 60 seconds
-            seg_seconds = 60
-            chunks_per_sec = RATE // CHUNK
-            if chunks_per_sec <= 0:
-                chunks_per_sec = 1
-            chunks_per_segment = chunks_per_sec * seg_seconds
-
-            frames_segment = []
-            segment_index = 0
-            print(f"🔴 背景錄音開始（每 {seg_seconds} 秒輸出一個檔案）")
-            try:
-                while not (stop_event and stop_event.is_set()):
-                    data = stream.read(CHUNK, exception_on_overflow=False)
-                    frames_segment.append(data)
-                    # when enough chunks accumulated, write out a wav/mp3 file
-                    if len(frames_segment) >= chunks_per_segment:
-                        timestamp = int(time.time())
-                        base_name = out_basename or f"azure_recording_{timestamp}"
-                        fname = f"{base_name}_{segment_index}_{timestamp}"
-                        wav_path = os.path.join(mp3_dir, fname + '.wav')
-                        try:
-                            wf = wave.open(wav_path, 'wb')
-                            wf.setnchannels(CHANNELS)
-                            wf.setsampwidth(pa.get_sample_size(FORMAT))
-                            wf.setframerate(RATE)
-                            wf.writeframes(b''.join(frames_segment))
-                            wf.close()
-                            print(f"✅ 片段錄音已寫入: {wav_path}")
-                        except Exception as e:
-                            print(f"無法寫出片段 wav 檔: {e}")
-                        # try export to mp3 if pydub available
-                        if AudioSegment is not None:
-                            try:
-                                seg = AudioSegment.from_wav(wav_path)
-                                mp3_path = os.path.join(mp3_dir, fname + '.mp3')
-                                seg.export(mp3_path, format='mp3', bitrate='192k')
-                                print(f"✅ 轉檔完成: {mp3_path}")
-                                # remove wav to save space
-                                try:
-                                    os.remove(wav_path)
-                                except Exception:
-                                    pass
-                            except Exception as e:
-                                print(f"⚠️ 轉檔成 MP3 失敗: {e}")
-                        # clear frames and advance index
-                        frames_segment = []
-                        segment_index += 1
-            except Exception as e:
-                print(f"錄音時發生錯誤: {e}")
-
-            # 停止與關閉
-            try:
-                stream.stop_stream()
-                stream.close()
-            except Exception:
-                pass
-            pa.terminate()
-
-            # write remaining frames (partial last segment) if any
-            if frames_segment:
-                timestamp = int(time.time())
-                base_name = out_basename or f"azure_recording_{timestamp}"
-                fname = f"{base_name}_{segment_index}_{timestamp}"
-                wav_path = os.path.join(mp3_dir, fname + '.wav')
-                try:
-                    wf = wave.open(wav_path, 'wb')
-                    wf.setnchannels(CHANNELS)
-                    wf.setsampwidth(pa.get_sample_size(FORMAT))
-                    wf.setframerate(RATE)
-                    wf.writeframes(b''.join(frames_segment))
-                    wf.close()
-                    print(f"✅ 最後片段錄音已寫入: {wav_path}")
-                except Exception as e:
-                    print(f"無法寫出最後片段 wav 檔: {e}")
-
-                if AudioSegment is not None:
-                    try:
-                        seg = AudioSegment.from_wav(wav_path)
-                        mp3_path = os.path.join(mp3_dir, fname + '.mp3')
-                        seg.export(mp3_path, format='mp3', bitrate='192k')
-                        print(f"✅ 轉檔完成: {mp3_path}")
-                        try:
-                            os.remove(wav_path)
-                        except Exception:
-                            pass
-                        return mp3_path
-                    except Exception as e:
-                        print(f"⚠️ 轉檔成 MP3 失敗: {e}")
-                        return wav_path
-
-            return None
 
         # 啟動錄音執行緒（若 PyAudio 可用）
         recorder_thread = None
+        # flush_event: when set, will force the current frames_segment to be written immediately
+        # flush_done_event: will be set by the recorder to acknowledge flush completion
         if pyaudio is not None:
-            out_base = f"azure_recording_{int(time.time())}"
-            # 儲存路徑到全域變數以便後續列印
-            def _runner():
-                path = _background_record_to_file(out_base, recording_event)
-                globals()['_azure_rec_path'] = path
+            # use recording start time as base in format yyyy_mm_dd_HH_MM_SS
+            try:
+                start_ts_str = datetime.now().strftime('%Y_%m_%d_%H_%M_%S')
+            except Exception:
+                start_ts_str = str(int(time.time()))
+            out_base = f"azure_recording_{start_ts_str}"
 
-            recorder_thread = threading.Thread(target=_runner, daemon=True)
-            recorder_thread.start()
+            # Use external BackgroundRecorder implementation for clarity
+            try:
+                from BackgroundRecorder import BackgroundRecorder
+            except Exception:
+                BackgroundRecorder = None
+
+            if BackgroundRecorder is not None:
+                # instantiate and start recorder
+                recorder = BackgroundRecorder(out_base, recording_event)
+                recorder.start()
+                # keep a reference under previous variable name so later code remains compatible
+                recorder_thread = recorder
+
+                # expose recorder and a helper in globals to flush current segment and return path
+                try:
+                    globals()['_azure_recorder'] = recorder
+                except Exception:
+                    pass
+
+                def flush_current_recording_segment(timeout: float = 5.0):
+                    """Trigger a flush and return the recorded mp3/wav path (or None)."""
+                    try:
+                        # BackgroundRecorder.flush() returns the path (or None)
+                        path = recorder.flush(timeout)
+                    except Exception:
+                        path = None
+                    return path
+
+                globals()['_azure_flush_current_segment'] = flush_current_recording_segment
 
         # 必須調用 start_transcription_async
         transcriber.start_transcribing_async()
@@ -386,8 +296,18 @@ class AzureConversationTranscriber:
         try:
             recording_event.set()
             if recorder_thread is not None:
-                recorder_thread.join(timeout=10)
+                # recorder_thread may be thread or BackgroundRecorder with join()
+                try:
+                    recorder_thread.join(timeout=10)
+                except Exception:
+                    pass
+                # prefer recorder object's rec_path property
                 rec_path = globals().get('_azure_rec_path', None)
+                try:
+                    if rec_path is None and hasattr(recorder_thread, 'rec_path'):
+                        rec_path = recorder_thread.rec_path
+                except Exception:
+                    pass
                 if rec_path:
                     print(f"錄音檔已準備: {rec_path}")
         except Exception:
@@ -396,11 +316,15 @@ class AzureConversationTranscriber:
 # --- 3. 運行主程式 ---
 
 if __name__ == "__main__":
-    
-    # ⚠️ 請在這裡填入您的 Azure 憑證 ⚠️
-    AZURE_SPEECH_KEY = "9j3xLpLuEUKOKfeZdUB1HcI7TSTDQkzRZjNHI6XFRfcQzjpgBiCLJQQJ99BJACZoyfiXJ3w3AAAYACOGgNLS" 
-    AZURE_REGION = "brazilsouth" # 例如 'eastasia' 或 'westus'
+    from dotenv import load_dotenv
+    load_dotenv()
+    from azure_stt import AzureConversationTranscriber, LanguageCode
 
+    AZURE_SPEECH_KEY = os.environ.get('AZURE_SPEECH_KEY')
+    AZURE_REGION = os.environ.get('AZURE_REGION')
+    
+    print(f'AZURE_SPEECH_KEY: {"set" if AZURE_SPEECH_KEY else "not set"}')
+    print(f'AZURE_REGION: {"set" if AZURE_REGION else "not set"}')
 
     if AZURE_SPEECH_KEY == "YOUR_AZURE_KEY" or AZURE_REGION == "YOUR_AZURE_REGION":
         print("請先到 Azure 入口網站建立 Speech 資源，並填寫 AZURE_SPEECH_KEY 和 AZURE_REGION。")
