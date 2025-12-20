@@ -1,18 +1,14 @@
-from PySide6 import QtWidgets, QtCore, QtUiTools, QtWebEngineWidgets, QtGui
-import os
-import traceback
+from PySide6 import QtCore
 
-class FetchThread(QtCore.QThread):
+class FetchApiThread(QtCore.QThread):
     result = QtCore.Signal(object)
     error = QtCore.Signal(str)
     def run(self):
         try:
-            try:
-                from dotenv import load_dotenv
-                load_dotenv()
-            except Exception:
-                pass
             import os, json, urllib.request
+            from dotenv import load_dotenv
+            load_dotenv()
+
             base = os.environ.get('HRMIS_API_URL')
             if not base:
                 self.error.emit('HRMIS_API_URL not configured in environment')
@@ -27,6 +23,7 @@ class FetchThread(QtCore.QThread):
                 import traceback; traceback.print_exc()
             except Exception:
                 pass
+
             try:
                 self.error.emit(str(e))
             except Exception:

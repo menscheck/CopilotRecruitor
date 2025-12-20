@@ -20,21 +20,21 @@ def _background_record_to_file(out_basename=None, stop_event: threading.Event = 
     if pyaudio is None:
         print("⚠️ PyAudio 未安裝，無法錄製音檔。若要錄音請安裝 pyaudio。")
         return None
-    pa = pyaudio.PyAudio()
+    pyaudio_object = pyaudio.PyAudio()
     FORMAT = pyaudio.paInt16
     CHANNELS = 1
     RATE = 16000
     CHUNK = 1024
 
     try:
-        stream = pa.open(format=FORMAT,
+        stream = pyaudio_object.open(format=FORMAT,
                          channels=CHANNELS,
                          rate=RATE,
                          input=True,
                          frames_per_buffer=CHUNK)
     except Exception as e:
         print(f"⚠️ 無法開啟麥克風錄音串流: {e}")
-        pa.terminate()
+        pyaudio_object.terminate()
         return None
 
     mp3_dir = os.path.join(os.path.dirname(__file__), 'mp3')
@@ -52,10 +52,15 @@ def _background_record_to_file(out_basename=None, stop_event: threading.Event = 
     frames_segment = []
     segment_index = 0
     print(f"🔴 背景錄音開始（每 {seg_seconds} 秒輸出一個檔案）")
+    
     try:
         while not (stop_event and stop_event.is_set()):
             data = stream.read(CHUNK, exception_on_overflow=False)
             frames_segment.append(data)
+
+            #觸發存檔的條件
+            # 1. 已達到每段的 chunk 數量
+            # 2. flush_event 被設定
             if len(frames_segment) >= chunks_per_segment or (flush_event and flush_event.is_set()):
                 timestamp = int(time.time())
                 base_name = out_basename
@@ -64,13 +69,14 @@ def _background_record_to_file(out_basename=None, stop_event: threading.Event = 
                 try:
                     wf = wave.open(wav_path, 'wb')
                     wf.setnchannels(CHANNELS)
-                    wf.setsampwidth(pa.get_sample_size(FORMAT))
+                    wf.setsampwidth(pyaudio_object.get_sample_size(FORMAT))
                     wf.setframerate(RATE)
                     wf.writeframes(b''.join(frames_segment))
                     wf.close()
                     print(f"✅ 片段錄音已寫入: {wav_path}")
                 except Exception as e:
                     print(f"無法寫出片段 wav 檔: {e}")
+
                 if AudioSegment is not None:
                     try:
                         seg = AudioSegment.from_wav(wav_path)
@@ -81,25 +87,24 @@ def _background_record_to_file(out_basename=None, stop_event: threading.Event = 
                             os.remove(wav_path)
                         except Exception:
                             pass
+
                         # record last created path on the flush_done_event if available
                         try:
                             if flush_done_event is not None:
-                                try:
-                                    setattr(flush_done_event, '_last_path', mp3_path)
-                                except Exception:
-                                    pass
+                                setattr(flush_done_event, '_last_path', mp3_path)
                         except Exception:
                             pass
+
                     except Exception as e:
                         print(f"⚠️ 轉檔成 MP3 失敗: {e}")
                 frames_segment = []
                 segment_index += 1
+
+                
                 if flush_event and flush_event.is_set():
-                    try:
-                        flush_event.clear()
-                        print("✅ 錄音片段輸出完成 (flush)。flush_event.clear() called.")
-                    except Exception:
-                        pass
+                    flush_event.clear()
+                    print("✅ 錄音片段輸出完成 (flush)。flush_event.clear() called.")
+
                     if flush_done_event is not None:
                         try:
                             flush_done_event.set()
@@ -114,7 +119,7 @@ def _background_record_to_file(out_basename=None, stop_event: threading.Event = 
         stream.close()
     except Exception:
         pass
-    pa.terminate()
+    pyaudio_object.terminate()
 
     if frames_segment:
         timestamp = int(time.time())
@@ -124,7 +129,7 @@ def _background_record_to_file(out_basename=None, stop_event: threading.Event = 
         try:
             wf = wave.open(wav_path, 'wb')
             wf.setnchannels(CHANNELS)
-            wf.setsampwidth(pa.get_sample_size(FORMAT))
+            wf.setsampwidth(pyaudio_object.get_sample_size(FORMAT))
             wf.setframerate(RATE)
             wf.writeframes(b''.join(frames_segment))
             wf.close()
@@ -142,20 +147,22 @@ def _background_record_to_file(out_basename=None, stop_event: threading.Event = 
                     os.remove(wav_path)
                 except Exception:
                     pass
-                # record last created path on the flush_done_event if available
-                try:
-                    if flush_done_event is not None:
-                        try:
-                            setattr(flush_done_event, '_last_path', mp3_path)
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
+
+                # 把存檔的檔案路徑記錄在 flush_done_event 上，供呼叫端查閱
+                if flush_done_event is not None:
+                    try:
+                        setattr(flush_done_event, '_last_path', mp3_path)
+                    except Exception:
+                        pass
+                
+
+                # 如果 flush_done_event 有設定，表示呼叫端在等候這次的存檔完成，呼叫 set() 通知它
                 if flush_done_event is not None and flush_done_event.is_set():
                     try:
                         flush_done_event.set()
                     except Exception:
                         pass
+
                 return mp3_path
             except Exception as e:
                 print(f"⚠️ 轉檔成 MP3 失敗: {e}")
@@ -193,26 +200,22 @@ class BackgroundRecorder:
                 pass
 
     def flush(self, timeout: float = 5.0) -> bool:
+        print(f'BackgroundRecorder.flush at {datetime.now().strftime("%Y-%m-%d %H:%M:%S")} ...')
+
         try:
-            try:
-                # clear any previous recorded path
-                if hasattr(self.flush_done_event, '_last_path'):
-                    try:
-                        delattr(self.flush_done_event, '_last_path')
-                    except Exception:
-                        try:
-                            setattr(self.flush_done_event, '_last_path', None)
-                        except Exception:
-                            pass
-            except Exception:
-                pass
+            # clear any previous recorded path
+            if hasattr(self.flush_done_event, '_last_path'):
+                delattr(self.flush_done_event, '_last_path')
+
             self.flush_event.set()
             ok = self.flush_done_event.wait(timeout)
+            
             # return the last created path if available (caller treats non-None as success)
             try:
                 path = getattr(self.flush_done_event, '_last_path', None)
             except Exception:
                 path = None
+
             return path
         except Exception:
             return None

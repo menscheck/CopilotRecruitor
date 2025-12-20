@@ -3,65 +3,60 @@ import os
 import traceback
 import threading
 import time
+from datetime import datetime
+import logging
+
+# module logger
+logger = logging.getLogger(__name__)
 from TranscribeWorker import TranscribeWorker
 from ApplicantDialog import ApplicantDialog
-from FetchThread import FetchThread
+from FetchThread import FetchApiThread
 
 UI_PATH = os.path.join(os.path.dirname(__file__), 'copilot_form.ui')
 
 class CopilotFormUI(QtWidgets.QWidget):
-    flushDone = QtCore.Signal(bool, str)
+    flushDoneSignal = QtCore.Signal(bool, str)
+
     def _flush_done_handler(self, ok: bool, mp3_path: str = None):
         try:
-            try:
-                print(f"INFO: _flush_done_handler invoked - ok={ok}, mp3_path={mp3_path}")
-            except Exception:
-                pass
-            if getattr(self, 'flushBtn', None) is not None:
-                try:
-                    self.flushBtn.setEnabled(True)
-                    if ok:
-                        self.flushBtn.setText('完成')
-                        if mp3_path:
-                            try:
-                                QtWidgets.QMessageBox.information(self, '輸出完成', f'已產生: {mp3_path}')
-                            except Exception:
-                                print('產生檔案:', mp3_path)
-                    else:
-                        self.flushBtn.setText('失敗')
-                        try:
-                            QtWidgets.QMessageBox.warning(self, '輸出失敗', '未能確認輸出檔案，請檢查 console 與 mp3/ 目錄')
-                        except Exception:
-                            print('Flush failed')
-                    QtCore.QTimer.singleShot(1200, lambda: self.flushBtn.setText('輸出'))
-                except Exception:
-                    pass
-        except Exception:
-            pass
+            print(f"INFO: _flush_done_handler invoked - ok={ok}, mp3_path={mp3_path}")
 
-    def _flush_watchdog_fired(self):
-        try:
-            # only act if a flush was in progress
-            if getattr(self, '_flush_in_progress', False):
-                try:
-                    print('WARN: flush watchdog fired; forcing reset')
-                except Exception:
-                    pass
-                try:
-                    self._flush_done_handler(False, None)
-                except Exception:
-                    pass
+            # early return, flushBtn存在時才處理
+            # if there is no flush button, nothing to update
+            if getattr(self, 'flushBtn', None) is None:
+                return
+            
+            self.flushBtn.setEnabled(True)
+            if ok:
+                self.flushBtn.setText('完成')
+                if mp3_path:
+                    print(f'已產生: {mp3_path}')
+            else:
+                self.flushBtn.setText('失敗')
+                print('未能確認輸出檔案，請檢查 console 與 mp3/ 目錄')
         except Exception:
-            pass
+            logger.exception("_flush_done_handler: unexpected error")
+
+    def get_flush_function(self):
+        try:
+            import azure_stt
+            flush_fn = getattr(azure_stt, '_azure_flush_current_segment', None)
+        except Exception:
+            flush_fn = None
+        
+        return flush_fn
+
     def __init__(self, parent=None):
         super().__init__(parent)
         loader = QtUiTools.QUiLoader()
         ui_file = QtCore.QFile(UI_PATH)
         ui_file.open(QtCore.QFile.ReadOnly)
+        
         try:
             self.ui = loader.load(ui_file, parent)
         finally:
             ui_file.close()
+
         # If loader returned a widget, reparent into this widget
         if self.ui is not None:
             layout = QtWidgets.QVBoxLayout(self)
@@ -75,85 +70,21 @@ class CopilotFormUI(QtWidgets.QWidget):
         self.generateBtn = self.findChild(QtWidgets.QPushButton, 'generateBtn')
         self.tableWidget = self.findChild(QtWidgets.QTableWidget, 'tableWidget')
 
+        # checkbox 置中的class
         # Delegate for larger centered checkboxes in the first column
-        class CenteredCheckBoxDelegate(QtWidgets.QStyledItemDelegate):
-            def __init__(self, parent=None, size=24):
-                super().__init__(parent)
-                self._size = size
-
-            def paint(self, painter, option, index):
-                # custom draw centered checkbox using a pixmap so the internal checkmark
-                # scales exactly to the box and never overflows the cell
-                value = index.data(QtCore.Qt.CheckStateRole)
-                checked = (value == QtCore.Qt.Checked)
-
-                r = option.rect
-                pad = 6
-                max_w = max(8, r.width() - pad)
-                max_h = max(8, r.height() - pad)
-                s = int(min(self._size, max_w, max_h))
-
-                cx = r.center().x() - s // 2
-                cy = r.center().y() - s // 2
-
-                pix = QtGui.QPixmap(s, s)
-                pix.fill(QtCore.Qt.transparent)
-                p = QtGui.QPainter(pix)
-                p.setRenderHint(QtGui.QPainter.Antialiasing)
-
-                # draw outer box (white fill, subtle border)
-                box_rect = QtCore.QRectF(1.0, 1.0, max(1, s - 2), max(1, s - 2))
-                pen = QtGui.QPen(QtGui.QColor('#2c3e50'))
-                pen.setWidth(max(1, s // 12))
-                p.setPen(pen)
-                p.setBrush(QtGui.QBrush(QtGui.QColor('#ffffff')))
-                radius = max(1.0, s * 0.12)
-                p.drawRoundedRect(box_rect, radius, radius)
-
-                if checked:
-                    # draw check mark scaled to the box
-                    pen2 = QtGui.QPen(QtGui.QColor('#1565c0'))
-                    pen2.setWidth(max(1, s // 8))
-                    pen2.setCapStyle(QtCore.Qt.RoundCap)
-                    pen2.setJoinStyle(QtCore.Qt.RoundJoin)
-                    p.setPen(pen2)
-                    path = QtGui.QPainterPath()
-                    path.moveTo(s * 0.22, s * 0.52)
-                    path.lineTo(s * 0.45, s * 0.75)
-                    path.lineTo(s * 0.82, s * 0.28)
-                    p.drawPath(path)
-
-                p.end()
-
-                painter.save()
-                painter.drawPixmap(cx, cy, pix)
-                painter.restore()
-
-            def editorEvent(self, event, model, option, index):
-                # toggle check state on click only when click is inside the checkbox rect
-                if event.type() == QtCore.QEvent.MouseButtonRelease:
-                    r = option.rect
-                    pad = 6
-                    max_w = max(8, r.width() - pad)
-                    max_h = max(8, r.height() - pad)
-                    s = min(self._size, max_w, max_h)
-                    click_rect = QtCore.QRect(r.center().x() - s // 2, r.center().y() - s // 2, s, s)
-                    # use event.position() when available (QMouseEvent.pos() is deprecated)
-                    try:
-                        pt = event.position().toPoint() if hasattr(event, 'position') else event.pos()
-                    except Exception:
-                        pt = event.pos()
-                    if click_rect.contains(pt):
-                        cur = index.data(QtCore.Qt.CheckStateRole)
-                        new = QtCore.Qt.Unchecked if cur == QtCore.Qt.Checked else QtCore.Qt.Checked
-                        return model.setData(index, new, QtCore.Qt.CheckStateRole)
-                return False
+        try:
+            from CenteredCheckBoxDelegate import CenteredCheckBoxDelegate
+        except Exception:
+            logger.exception("Failed to import CenteredCheckBoxDelegate")
+            CenteredCheckBoxDelegate = None
 
         # make checkbox single-line height size
         self._checkbox_delegate = CenteredCheckBoxDelegate(self, size=20)
         self.aiTextEdit = self.findChild(QtWidgets.QTextEdit, 'aiTextEdit')
         self.timelineTextEdit = self.findChild(QtWidgets.QTextEdit, 'timelineTextEdit')
         self.extTextEdit = self.findChild(QtWidgets.QTextEdit, 'extTextEdit')
+
+
         # Create tab widget: first tab = 智慧摘要 (original group boxes), second tab = 即時對話內容 (STT output)
         try:
             timeline_gb = self.findChild(QtWidgets.QGroupBox, 'timelineGroupBox')
@@ -182,92 +113,82 @@ class CopilotFormUI(QtWidgets.QWidget):
                         f.setPointSize(14)
                         timeline_gb.setFont(f)
                     except Exception:
-                        pass
+                        logger.exception("timeline_gb: setting font failed")
                 except Exception:
-                    pass
+                    logger.exception("timeline_gb: parent layout handling failed")
                 self.summaryTabLayout.addWidget(timeline_gb)
+                
+                
                 # place generate button between timeline and ext sections
                 try:
                     gen_layout = QtWidgets.QHBoxLayout()
+                    gen_layout.setContentsMargins(0, 0, 0, 0)
                     gen_spacer = QtWidgets.QSpacerItem(0, 0, QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum)
                     gen_layout.addItem(gen_spacer)
                     if getattr(self, 'generateBtn', None) is not None:
+                        try:
+                            # ensure the generate button is parented into the summary tab
+                            if getattr(self, 'summaryTab', None) is not None:
+                                try:
+                                    self.generateBtn.setParent(self.summaryTab)
+                                except Exception:
+                                    logger.exception("generateBtn: setParent to summaryTab failed")
+                        except Exception:
+                            pass
                         gen_layout.addWidget(self.generateBtn)
                     # add a Flush button to trigger current recording flush (non-blocking)
+                    self.summaryTabLayout.addLayout(gen_layout)
+
                     try:
                         if getattr(self, 'flushBtn', None) is None:
-                            self.flushBtn = QtWidgets.QPushButton(self)
+                            # parent the flush button to the summary tab so it stays in that layout
+                            parent_for_flush = self.summaryTab if getattr(self, 'summaryTab', None) is not None else self
+                            self.flushBtn = QtWidgets.QPushButton(parent_for_flush)
                             self.flushBtn.setObjectName('flushBtn')
                             self.flushBtn.setText('輸出')
                             # compact styling will be applied by styles.qss if present
                             self.flushBtn.setMinimumSize(72, 28)
                         gen_layout.addWidget(self.flushBtn)
+
+
                         # connect click handler
                         def _on_flush_clicked():
                             try:
-                                # try find flush function in this module first, then in azure_stt module
-                                flush_fn = globals().get('_azure_flush_current_segment')
-                                if not flush_fn:
-                                    try:
-                                        import azure_stt
-                                        flush_fn = getattr(azure_stt, '_azure_flush_current_segment', None)
-                                    except Exception:
-                                        flush_fn = None
+
+                                # azure_stt.flush_current_recording_segment
+                                flush_fn = self.get_flush_function()
                                 if not flush_fn:
                                     QtWidgets.QMessageBox.information(self, 'Info', '尚未啟動錄音或無 flush 功能')
                                     return
-                                # run flush in background so UI doesn't block
-                                def _worker():
+
+                                # 連接 flushDone Signal 到處理程序
+                                self.flushDoneSignal.connect(self._flush_done_handler, QtCore.Qt.ConnectionType.UniqueConnection)
+                                
+                                print(f"INFO: flush button pressed at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+                                self.flushBtn.setEnabled(False)
+                                self.flushBtn.setText('輸出中...')
+
+                                # 啟動一個執行緒來執行 _save_mp3_worker, 讓UI不會卡住
+                                def _save_mp3_worker():
+                                    start_ts = time.time()
+                                    start_ts_str = datetime.fromtimestamp(start_ts).strftime('%Y-%m-%d %H:%M:%S')
+                                    print(f"DEBUG: _save_mp3_worker started at {start_ts_str}")
                                     ok = False
                                     mp3_path = None
-                                    start_ts = time.time()
+                                    res = None
+
+
                                     try:
-                                        # log that worker started
-                                        try:
-                                            print(f"INFO: flush worker started at {start_ts}")
-                                        except Exception:
-                                            pass
-
-                                        # debug: print where flush_fn came from
-                                        try:
-                                            print(f"DEBUG: flush_fn = {flush_fn} (module={getattr(flush_fn, '__module__', None)})")
-                                        except Exception:
-                                            pass
-
                                         # prefer calling blocking form with a short timeout so recorder has time to write file
-                                        res = None
+
                                         try:
-                                            try:
-                                                res = flush_fn(5.0)
-                                            except TypeError:
-                                                # maybe signature is flush_fn(wait=True/False) or flush_fn() without args
-                                                try:
-                                                    res = flush_fn(True)
-                                                except TypeError:
-                                                    try:
-                                                        res = flush_fn()
-                                                    except Exception:
-                                                        res = None
+                                            res = flush_fn(timeout = 5.0)
                                         except Exception as e:
                                             print('flush_fn call error', e)
                                             res = None
 
-                                        if isinstance(res, threading.Event):
-                                            try:
-                                                ok = res.wait(10)
-                                            except Exception:
-                                                ok = False
-                                        elif isinstance(res, bool):
-                                            ok = res
-                                        elif res is None:
-                                            # unknown return; assume success and wait briefly for file to appear
-                                            ok = True
-                                        elif isinstance(res, str):
-                                            # flush helper returned a path directly
-                                            mp3_path = res
-                                            ok = True
-                                        else:
-                                            ok = True
+                                        mp3_path = res
+                                        ok = True
 
                                         # if OK, attempt to find new mp3 in mp3/ dir created after start_ts
                                         try:
@@ -282,102 +203,41 @@ class CopilotFormUI(QtWidgets.QWidget):
                                                             if m >= start_ts - 2:
                                                                 cand.append((m, p))
                                                         except Exception:
-                                                            pass
+                                                            logger.exception("flush worker: os.path.getmtime failed for %s", p)
                                                 if cand:
                                                     cand.sort(reverse=True)
                                                     mp3_path = cand[0][1]
                                         except Exception:
+                                            logger.exception("flush worker: scanning mp3 dir failed")
                                             mp3_path = None
                                     except Exception as e:
-                                        print('flush worker exception', e)
+                                        logger.exception("flush worker exception: %s", e)
                                     finally:
                                         # always notify main thread with result and path so button resets
                                         try:
                                             # if we found a file, consider it success even if ok==False
-                                            try:
-                                                if not ok and mp3_path:
-                                                    ok = True
-                                            except Exception:
-                                                pass
+                                            if not ok and mp3_path:
+                                                ok = True                                            
+
                                             # attempt to emit signal (best-effort), then ALWAYS schedule class handler
-                                            try:
-                                                try:
-                                                    self.flushDone.emit(ok, mp3_path)
-                                                except Exception:
-                                                    pass
-                                                # ensure main-thread handler always runs to reset UI
-                                                try:
-                                                    QtCore.QTimer.singleShot(0, lambda ok=ok, mp3_path=mp3_path: self._flush_done_handler(ok, mp3_path))
-                                                except Exception:
-                                                    pass
-                                            except Exception:
-                                                pass
+                                            self.flushDoneSignal.emit(ok, mp3_path)
                                         except Exception:
-                                            pass
+                                            logger.exception("flush worker: unexpected error in finally block")
 
-
-                                def _on_flush_done(ok: bool, mp3_path: str = None):
-                                    try:
-                                        try:
-                                            print(f"INFO: _on_flush_done invoked - ok={ok}, mp3_path={mp3_path}")
-                                        except Exception:
-                                            pass
-                                        self.flushBtn.setEnabled(True)
-                                        if ok:
-                                            self.flushBtn.setText('完成')
-                                            if mp3_path:
-                                                try:
-                                                    QtWidgets.QMessageBox.information(self, '輸出完成', f'已產生: {mp3_path}')
-                                                except Exception:
-                                                    print('產生檔案:', mp3_path)
-                                        else:
-                                            self.flushBtn.setText('失敗')
-                                            try:
-                                                QtWidgets.QMessageBox.warning(self, '輸出失敗', '未能確認輸出檔案，請檢查 console 與 mp3/ 目錄')
-                                            except Exception:
-                                                print('Flush failed')
-                                        QtCore.QTimer.singleShot(1200, lambda: self.flushBtn.setText('輸出'))
-                                    except Exception:
-                                        pass
-                                # keep a persistent reference to the handler on the instance (use class-level handler)
-                                try:
-                                    self._tmp_flush_done_handler = self._flush_done_handler
-                                except Exception:
-                                    pass
-                                # connect signal so handler runs on main thread
-                                    try:
-                                        # connect to class-level handler (preferred) to satisfy UniqueConnection requirement
-                                        try:
-                                            self.flushDone.connect(self._flush_done_handler, QtCore.Qt.ConnectionType.UniqueConnection)
-                                        except TypeError:
-                                            try:
-                                                self.flushDone.connect(self._flush_done_handler)
-                                            except Exception:
-                                                pass
-                                    except Exception:
-                                        pass
-
-                                # start worker (log click)
-                                try:
-                                    print(f"INFO: flush button pressed at {time.time()}")
-                                except Exception:
-                                    pass
-                                self.flushBtn.setEnabled(False)
-                                self.flushBtn.setText('輸出中...')
-                                t = threading.Thread(target=_worker, daemon=True)
+                                # start background thread to save mp3
+                                t = threading.Thread(target=_save_mp3_worker, daemon=True)
                                 t.start()
-                            except Exception as e:
-                                print('flush click error', e)
 
-                        try:
-                            self.flushBtn.clicked.connect(_on_flush_clicked)
-                        except Exception:
-                            pass
+                            except Exception as e:
+                                logger.exception("flush click error: %s", e)
+
+                        self.flushBtn.clicked.connect(_on_flush_clicked)
+
                     except Exception:
-                        pass
-                    self.summaryTabLayout.addLayout(gen_layout)
+                        logger.exception("gen_layout/flushBtn setup failed")
+
                 except Exception:
-                    pass
+                    logger.exception("summaryTab layout setup failed")
             if ext_gb is not None:
                 try:
                     ext_gb.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignTop)
@@ -386,9 +246,9 @@ class CopilotFormUI(QtWidgets.QWidget):
                         f2.setPointSize(16)
                         ext_gb.setFont(f2)
                     except Exception:
-                        pass
+                        logger.exception("ext_gb: setting font failed")
                 except Exception:
-                    pass
+                    logger.exception("passBtn: setParent or addWidget failed")
                 self.summaryTabLayout.addWidget(ext_gb)
             # stt tab
             self.sttTab = QtWidgets.QWidget()
@@ -401,7 +261,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 f.setPointSize(12)
                 self.sttTextEdit.setFont(f)
             except Exception:
-                pass
+                logger.exception("sttTextEdit: setting font failed")
             self.sttTabLayout.addWidget(self.sttTextEdit)
 
             self.rightTabs.addTab(self.summaryTab, '智慧摘要')
@@ -419,11 +279,11 @@ class CopilotFormUI(QtWidgets.QWidget):
                     f3.setPointSize(12)
                     self.aiDialogTextEdit.setFont(f3)
                 except Exception:
-                    pass
+                    logger.exception("aiDialogTextEdit: setting font failed")
                 self.aiDialogTabLayout.addWidget(self.aiDialogTextEdit)
                 self.rightTabs.addTab(self.aiDialogTab, 'AI對話內容')
             except Exception:
-                pass
+                logger.exception("aiDialogTab: setup failed")
 
             # set tab title font size to 16
             try:
@@ -432,7 +292,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 tab_font.setPointSize(18)
                 tab_bar.setFont(tab_font)
             except Exception:
-                pass
+                logger.exception("rightTabs: setting tab bar font failed")
 
             # insert tab widget into the original parent layout (replace position of timeline_gb if possible)
             if parent_layout is not None:
@@ -451,7 +311,9 @@ class CopilotFormUI(QtWidgets.QWidget):
                 else:
                     parent_layout.insertWidget(insert_index, self.rightTabs)
         except Exception:
-            pass
+            logger.exception("rightTabs: setup failed")
+
+
         # transcription worker state (set `self.azure_transcriber` externally)
         self._transcribe_thread = None
         self._transcribe_worker = None
@@ -476,7 +338,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 self.scoreValueLabel.setFont(f)
                 # color moved to styles.qss (QLabel#scoreValueLabel)
         except Exception:
-            pass
+            logger.exception("scoreValueLabel: setup failed")
         # replace the top-left title text with a logo image if available
         try:
             title_label = self.findChild(QtWidgets.QLabel, 'titleLabel')
@@ -519,11 +381,12 @@ class CopilotFormUI(QtWidgets.QWidget):
                     # no logo file found; keep existing text
                     pass
         except Exception:
-            pass
+            logger.exception("title_label: unexpected error during logo handling")
         # digital time display (QLCDNumber) next to REC
         try:
             self.recDisplay = self.findChild(QtWidgets.QLCDNumber, 'recTimeDisplay')
         except Exception:
+            logger.exception("recDisplay: findChild failed")
             self.recDisplay = None
         # ensure default display reads 00:00:00
         try:
@@ -538,62 +401,80 @@ class CopilotFormUI(QtWidgets.QWidget):
                         st.unpolish(self.recDisplay)
                         st.polish(self.recDisplay)
                     except Exception:
-                        pass
+                        logger.exception("recDisplay: style polish failed")
                 except Exception:
-                    pass
+                    logger.exception("recDisplay: setProperty failed")
         except Exception:
-            pass
+            logger.exception("title label/logo handling failed")
 
-        # Create an independent PASS/REJECT panel (do NOT insert into original parent)
+        # Try to attach PASS/REJECT and related controls into the UI's existing control frame
         try:
-            pr_panel = QtWidgets.QGroupBox(self)
-            pr_panel.setObjectName('passRejectPanel')
-            pr_panel.setTitle('')
-            pr_layout = QtWidgets.QHBoxLayout(pr_panel)
-            pr_layout.setContentsMargins(6, 6, 6, 6)
-            pr_layout.setSpacing(8)
-            if getattr(self, 'passBtn', None) is not None:
+            control_frame = self.findChild(QtWidgets.QWidget, 'controlFrame')
+            if control_frame is not None and control_frame.layout() is not None:
+                ctl_layout = control_frame.layout()
+                # ensure pass/reject stay in the controlFrame; only add selectApplicantBtn here
                 try:
-                    self.passBtn.setParent(pr_panel)
-                    pr_layout.addWidget(self.passBtn)
+                    self.selectApplicantBtn = QtWidgets.QPushButton('選擇應徵者', control_frame)
+                    self.selectApplicantBtn.setObjectName('selectApplicantBtn')
+                    sbf = self.selectApplicantBtn.font(); sbf.setPointSize(12); self.selectApplicantBtn.setFont(sbf)
+                    ctl_layout.addWidget(self.selectApplicantBtn)
                 except Exception:
-                    pass
-            if getattr(self, 'rejectBtn', None) is not None:
+                    logger.exception("selectApplicantBtn creation failed in controlFrame")
+                    self.selectApplicantBtn = None
+                # keep a reference for later
+                self._pass_reject_panel = control_frame
+            else:
+                # fallback: create an independent PASS/REJECT panel (legacy behavior)
                 try:
-                    self.rejectBtn.setParent(pr_panel)
-                    pr_layout.addWidget(self.rejectBtn)
-                except Exception:
-                    pass
-            # add a Select Applicant button to open modal for choosing applicants
-            try:
-                self.selectApplicantBtn = QtWidgets.QPushButton('選擇應徵者', pr_panel)
-                self.selectApplicantBtn.setObjectName('selectApplicantBtn')
-                sbf = self.selectApplicantBtn.font(); sbf.setPointSize(12); self.selectApplicantBtn.setFont(sbf)
-                # styling moved to styles.qss (QPushButton#selectApplicantBtn)
-                pr_layout.addWidget(self.selectApplicantBtn)
-            except Exception:
-                self.selectApplicantBtn = None
-                # pr_panel styling moved to styles.qss (QGroupBox#passRejectPanel)
-
-            # place the new panel into the topBarWidget layout if available, otherwise attach to the main layout
-            try:
-                top = self.findChild(QtWidgets.QWidget, 'topBarWidget')
-                if top is not None and top.layout() is not None:
-                    top.layout().addWidget(pr_panel)
-                else:
-                    # place at the left of this widget's top-level layout
+                    pr_panel = QtWidgets.QGroupBox(self)
+                    pr_panel.setObjectName('passRejectPanel')
+                    pr_panel.setTitle('')
+                    pr_layout = QtWidgets.QHBoxLayout(pr_panel)
+                    pr_layout.setContentsMargins(6, 6, 6, 6)
+                    pr_layout.setSpacing(8)
+                    if getattr(self, 'passBtn', None) is not None:
+                        try:
+                            self.passBtn.setParent(pr_panel)
+                            pr_layout.addWidget(self.passBtn)
+                        except Exception:
+                            logger.exception("rejectBtn: setParent or addWidget failed")
+                    if getattr(self, 'rejectBtn', None) is not None:
+                        try:
+                            self.rejectBtn.setParent(pr_panel)
+                            pr_layout.addWidget(self.rejectBtn)
+                        except Exception:
+                            logger.exception("rejectBtn: setParent or addWidget failed")
+                    # add a Select Applicant button to open modal for choosing applicants
                     try:
-                        lay = self.layout()
-                        if lay is not None:
-                            lay.insertWidget(0, pr_panel)
+                        self.selectApplicantBtn = QtWidgets.QPushButton('選擇應徵者', pr_panel)
+                        self.selectApplicantBtn.setObjectName('selectApplicantBtn')
+                        sbf = self.selectApplicantBtn.font(); sbf.setPointSize(12); self.selectApplicantBtn.setFont(sbf)
+                        pr_layout.addWidget(self.selectApplicantBtn)
                     except Exception:
-                        pass
-            except Exception:
-                pass
-            # keep reference
-            self._pass_reject_panel = pr_panel
+                        logger.exception("selectApplicantBtn creation failed")
+                        self.selectApplicantBtn = None
+
+                    # place the new panel into the topBarWidget layout if available, otherwise attach to the main layout
+                    try:
+                        top = self.findChild(QtWidgets.QWidget, 'topBarWidget')
+                        if top is not None and top.layout() is not None:
+                            top.layout().addWidget(pr_panel)
+                        else:
+                            # place at the left of this widget's top-level layout
+                            try:
+                                lay = self.layout()
+                                if lay is not None:
+                                    lay.insertWidget(0, pr_panel)
+                            except Exception:
+                                logger.exception("topBarWidget layout insert failed")
+                    except Exception:
+                        logger.exception("placing pass/reject panel failed")
+                    # keep reference
+                    self._pass_reject_panel = pr_panel
+                except Exception:
+                    logger.exception("pass/reject panel setup failed")
         except Exception:
-            pass
+            logger.exception("pass/reject panel or controlFrame handling failed")
 
         # enforce larger button sizes if UI didn't set them
         try:
@@ -631,7 +512,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                         p.drawLine(cx - length, cy, cx + length, cy)
                         p.drawLine(cx, cy - length, cx, cy + length)
                     except Exception:
-                        pass
+                        logger.exception("_make_action_icon: draw plus lines failed")
                 elif symbol == 'play':
                     try:
                         path = QtGui.QPainterPath()
@@ -641,13 +522,13 @@ class CopilotFormUI(QtWidgets.QWidget):
                         path.closeSubpath()
                         p.drawPath(path)
                     except Exception:
-                        pass
+                        logger.exception("_make_action_icon: draw play path failed")
                 else:
                     try:
                         p.drawLine(diameter * 0.25, diameter * 0.25, diameter * 0.75, diameter * 0.75)
                         p.drawLine(diameter * 0.75, diameter * 0.25, diameter * 0.25, diameter * 0.75)
                     except Exception:
-                        pass
+                        logger.exception("_make_action_icon: draw fallback lines failed")
                 p.end()
                 return QtGui.QIcon(pix)
 
@@ -673,7 +554,8 @@ class CopilotFormUI(QtWidgets.QWidget):
                         self.passBtn.setIconSize(QtCore.QSize(36, 36))
                     # passBtn styling moved to styles.qss (QPushButton#passBtn)
                 except Exception:
-                    pass
+                    logger.exception("_make_action_icon: drawRoundedRect fallback failed")
+
             if self.rejectBtn:
                 self.rejectBtn.setMinimumSize(110, 52)
                 f = self.rejectBtn.font(); f.setPointSize(12); self.rejectBtn.setFont(f)
@@ -695,7 +577,8 @@ class CopilotFormUI(QtWidgets.QWidget):
                         self.rejectBtn.setIconSize(QtCore.QSize(48, 48))
                     # rejectBtn styling moved to styles.qss (QPushButton#rejectBtn)
                 except Exception:
-                    pass
+                    logger.exception("_make_action_icon: drawLine (plus) failed")
+
             if self.recBtn:
                 self.recBtn.setMinimumSize(110, 52)
                 f = self.recBtn.font(); f.setPointSize(12); self.recBtn.setFont(f)
@@ -749,6 +632,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 except Exception:
                     self._rec_icon_on = None
                     self._rec_icon_off = None
+
             if self.generateBtn:
                 self.generateBtn.setMinimumSize(94, 28)
                 fg = self.generateBtn.font(); fg.setPointSize(10); self.generateBtn.setFont(fg)
@@ -772,26 +656,21 @@ class CopilotFormUI(QtWidgets.QWidget):
                     # button style
                     # generateBtn styling moved to styles.qss (QPushButton#generateBtn)
                 except Exception:
-                    pass
+                    logger.exception("_make_action_icon: create gen icon failed")
         except Exception:
-            pass
+            logger.exception("action button icon setup failed")
 
         # find embedded web view (left column)
-        try:
-            self.webView = self.findChild(QtWebEngineWidgets.QWebEngineView, 'webView')
-        except Exception:
-            self.webView = None
+        self.webView = self.findChild(QtWebEngineWidgets.QWebEngineView, 'webView')
 
         # if present, load a default URL (modify as needed)
         if self.webView:
-                # default to blank page; will load applicant view when one is selected
-                try:
-                    self.webView.setUrl(QtCore.QUrl('about:blank'))
-                except Exception:
-                    try:
-                        self.webView.setHtml('<html><body></body></html>')
-                    except Exception:
-                        pass
+            # default to blank page; will load applicant view when one is selected
+            try:
+                self.webView.setUrl(QtCore.QUrl('about:blank'))
+            except Exception:
+                logger.exception("webView: setUrl failed")
+
 
         # adjust table header so the last column (題目) stretches to fill remaining space
         if self.tableWidget:
@@ -799,11 +678,13 @@ class CopilotFormUI(QtWidgets.QWidget):
             header.setSectionResizeMode(0, QtWidgets.QHeaderView.Fixed)
             header.resizeSection(0, 60)
             header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+            
             # ensure we have a "內容" column as the last column (index 3)
             try:
                 cur_cols = self.tableWidget.columnCount()
             except Exception:
                 cur_cols = 0
+
             try:
                 if cur_cols < 4:
                     # collect existing header labels and append '內容'
@@ -816,39 +697,31 @@ class CopilotFormUI(QtWidgets.QWidget):
                     self.tableWidget.setHorizontalHeaderLabels(labels)
                     cur_cols = len(labels)
             except Exception:
-                pass
+                logger.exception("tableWidget: ensure 內容 column failed")
 
             # column 2 = 題目 stretch, column 3 = 內容 fixed small button column
             try:
                 header.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
             except Exception:
-                pass
+                logger.exception("tableWidget: setSectionResizeMode stretch failed")
+
             try:
                 header.setSectionResizeMode(3, QtWidgets.QHeaderView.Fixed)
-                try:
-                    header.resizeSection(3, 100)
-                except Exception:
-                    pass
-                try:
-                    # ensure column width set on the widget too
-                    self.tableWidget.setColumnWidth(3, 100)
-                except Exception:
-                    pass
-            except Exception:
-                pass
-            try:
+                header.resizeSection(3, 100)
+                self.tableWidget.setColumnWidth(3, 100)
                 # ensure only the '題目' column stretches; do NOT stretch the last column
-                header.setStretchLastSection(False)
+                header.setStretchLastSection(False)                
             except Exception:
-                pass
+                logger.exception("tableWidget: setSectionResizeMode fixed failed")
+
             # make table header labels more prominent
-                try:
-                    hf = header.font()
-                    hf.setPointSize(16)
-                    header.setFont(hf)
-                    # header background moved to styles.qss
-                except Exception:
-                    pass
+            try:
+                hf = header.font()
+                hf.setPointSize(16)
+                header.setFont(hf)
+                # header background moved to styles.qss
+            except Exception:
+                logger.exception("tableWidget: header font setup failed")
             
 
         # wire basic interactions
@@ -856,6 +729,8 @@ class CopilotFormUI(QtWidgets.QWidget):
             self.passBtn.clicked.connect(lambda: None)
         if self.rejectBtn:
             self.rejectBtn.clicked.connect(lambda: None)
+        
+        # REC Button
         if self.recBtn:
             # create simple circular icons for REC on/off
             try:
@@ -904,6 +779,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 self._rec_icon_off = None
             self.rec_on = False
             self.recBtn.clicked.connect(self._toggle_rec)
+
             # setup rec timer (1s) to update recTimeLabel
             try:
                 self._rec_elapsed = 0
@@ -912,6 +788,8 @@ class CopilotFormUI(QtWidgets.QWidget):
                 self._rec_update_timer.timeout.connect(self._update_rec_time)
             except Exception:
                 self._rec_update_timer = None
+
+
         if self.generateBtn:
             self.generateBtn.clicked.connect(lambda: None)
         if getattr(self, 'selectApplicantBtn', None):
@@ -936,6 +814,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                     pass
                 item0.setCheckState(QtCore.Qt.Unchecked)
                 # assign a stable question id so accumulators follow the item when moved
+
                 try:
                     qid = getattr(self, '_next_question_id', 1)
                     item0.setData(QtCore.Qt.UserRole, qid)
@@ -945,13 +824,16 @@ class CopilotFormUI(QtWidgets.QWidget):
                         self._next_question_id = qid + 1
                 except Exception:
                     pass
+                
                 item0.setTextAlignment(QtCore.Qt.AlignCenter)
                 self.tableWidget.setItem(r, 0, item0)
+                
                 try:
                     idx0 = self.tableWidget.model().index(r, 0)
                     self.tableWidget.model().setData(idx0, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
                 except Exception:
                     pass
+
                 item1 = QtWidgets.QTableWidgetItem('追問')
                 item1.setFlags(item1.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
                 self.tableWidget.setItem(r, 1, item1)
@@ -961,6 +843,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 item2.setTextAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
                 self.tableWidget.setItem(r, 2, item2)
                 # add content button in new "內容" column (index 3)
+
                 try:
                     from functools import partial
                     btn = QtWidgets.QPushButton('內容')
@@ -969,14 +852,15 @@ class CopilotFormUI(QtWidgets.QWidget):
                     btn.clicked.connect(partial(self._show_question_content_by_widget, self.tableWidget, btn))
                     self.tableWidget.setCellWidget(r, 3, btn)
                 except Exception:
-                    pass
+                    logger.exception("tableWidget: adding content button failed")
 
             # enable word wrap and make rows resize to contents so long text becomes multi-line
             self.tableWidget.setWordWrap(True)
             try:
                 self.tableWidget.verticalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
             except Exception:
-                pass
+                logger.exception("tableWidget: setSectionResizeMode ResizeToContents failed")
+
             # initial resize
             self.tableWidget.resizeRowsToContents()
 
@@ -987,7 +871,8 @@ class CopilotFormUI(QtWidgets.QWidget):
                 model.rowsInserted.connect(lambda *args: self.tableWidget.resizeRowsToContents())
                 model.rowsRemoved.connect(lambda *args: self.tableWidget.resizeRowsToContents())
             except Exception:
-                pass
+                logger.exception("tableWidget: model signal connections failed")
+
             # apply centered large checkbox delegate for column 0 and widen the column
             try:
                 self.tableWidget.setItemDelegateForColumn(0, self._checkbox_delegate)
@@ -1005,24 +890,24 @@ class CopilotFormUI(QtWidgets.QWidget):
                     try:
                         vh.setDefaultSectionSize(min_row_h)
                     except Exception:
-                        pass
+                        logger.exception("tableWidget: setting default section size failed")
                     # apply to current rows as well
                     for r in range(self.tableWidget.rowCount()):
                         try:
                             if self.tableWidget.rowHeight(r) < min_row_h:
                                 self.tableWidget.setRowHeight(r, min_row_h)
                         except Exception:
-                            pass
+                            logger.exception("tableWidget: setting row height failed")
                     try:
                         # ensure viewport redraw
                         self.tableWidget.viewport().update()
                         self.tableWidget.updateGeometry()
                     except Exception:
-                        pass
+                        logger.exception("tableWidget: updating geometry failed")
                 except Exception:
-                    pass
+                    logger.exception("tableWidget: resizing rows to contents failed")
             except Exception:
-                pass
+                logger.exception("tableWidget: setting item delegate for column 0 failed")
             # timer to debounce resizeRowsToContents during window resize/maximize
             try:
                 self._row_resize_timer = QtCore.QTimer(self)
@@ -1050,13 +935,13 @@ class CopilotFormUI(QtWidgets.QWidget):
                         headers = [self.tableWidget.horizontalHeaderItem(i).text() if self.tableWidget.horizontalHeaderItem(i) is not None else '' for i in range(ncols)]
                         self.pickedTable.setHorizontalHeaderLabels(headers)
                     except Exception:
-                        pass
+                        logger.exception("pickedTable: setting horizontal header labels failed")
                     self.pickedTable.setWordWrap(True)
                     # do NOT enable in-place editors; keep NoEditTriggers so delegate.editorEvent handles clicks
                     try:
                         self.pickedTable.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
                     except Exception:
-                        pass
+                        logger.exception("pickedTable: setting edit triggers failed")
                     self.pickedTable.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
                     # apply same header behavior for columns
                     try:
@@ -1071,9 +956,9 @@ class CopilotFormUI(QtWidgets.QWidget):
                             try:
                                 self.pickedTable.setColumnWidth(3, 100)
                             except Exception:
-                                pass
+                                logger.exception("pickedTable: setting column width failed")
                         except Exception:
-                            pass
+                            logger.exception("pickedTable: setting section resize mode for column 3 failed")
                         try:
                             # match header font and background to the top table
                             phf = ph.font()
@@ -1081,9 +966,9 @@ class CopilotFormUI(QtWidgets.QWidget):
                             ph.setFont(phf)
                             # header background moved to styles.qss
                         except Exception:
-                            pass
+                            logger.exception("pickedTable: setting header font failed")
                     except Exception:
-                        pass
+                        logger.exception("pickedTable: setting section resize mode failed")
 
                     # insert into layout below existing tableWidget
                     try:
@@ -1096,9 +981,9 @@ class CopilotFormUI(QtWidgets.QWidget):
                             mid_layout.setStretch(idx_top, 2)
                             mid_layout.setStretch(idx_bottom, 1)
                         except Exception:
-                            pass
+                            logger.exception("pickedTable: setting layout stretch failed")
                     except Exception:
-                        pass
+                        logger.exception("pickedTable: adding to layout failed")
 
                 else:
                     self.pickedTable = None
@@ -1222,7 +1107,7 @@ class CopilotFormUI(QtWidgets.QWidget):
 
                 self.tableWidget.itemChanged.connect(_on_top_item_changed)
             except Exception:
-                pass
+                logger.exception("tableWidget: itemChanged signal connection failed")
 
             # if pickedTable exists, set delegate for its checkbox column and handle uncheck -> move back
             if getattr(self, 'pickedTable', None) is not None:
@@ -1280,6 +1165,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                     it_top.setFlags(it_top.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
                     self.tableWidget.setItem(insert_at, 2, it_top)
                     # add content button on restored top-row (col 3)
+
                     try:
                         from functools import partial
                         btn_top = QtWidgets.QPushButton('內容')
@@ -1287,14 +1173,14 @@ class CopilotFormUI(QtWidgets.QWidget):
                         btn_top.clicked.connect(partial(self._show_question_content_by_widget, self.tableWidget, btn_top))
                         self.tableWidget.setCellWidget(insert_at, 3, btn_top)
                     except Exception:
-                        pass
+                        logger.exception(f"restoring content button for row {insert_at} failed")
 
                     try:
                         idx_top = self.tableWidget.model().index(insert_at, 0)
                         self.tableWidget.model().setData(idx_top, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
                         self.tableWidget.viewport().update()
                     except Exception:
-                        pass
+                        logger.exception(f"restoring checkbox state for row {insert_at} failed")
 
                     # remove any fully-empty rows at the bottom of the top table
                     try:
@@ -1313,9 +1199,9 @@ class CopilotFormUI(QtWidgets.QWidget):
                             while self.tableWidget.rowCount() > 0 and _is_row_empty(self.tableWidget.rowCount() - 1):
                                 self.tableWidget.removeRow(self.tableWidget.rowCount() - 1)
                         except Exception:
-                            pass
+                            logger.exception("tableWidget: removing trailing empty rows failed")
                     except Exception:
-                        pass
+                        logger.exception("tableWidget: checking if row is empty failed")
 
                 def _on_picked_item_changed(item):
                     if item is None or not getattr(self, 'pickedTable', None):
@@ -1335,12 +1221,12 @@ class CopilotFormUI(QtWidgets.QWidget):
                             try:
                                 _move_picked_row_back(item.row())
                             except Exception:
-                                pass
+                                logger.exception("pickedTable: moving picked row back failed")
 
                 try:
                     self.pickedTable.itemChanged.connect(_on_picked_item_changed)
                 except Exception:
-                    pass
+                    logger.exception("pickedTable: itemChanged signal connection failed")
 
                 def _on_picked_model_changed(topLeft, bottomRight, roles=None):
                     try:
@@ -1354,13 +1240,13 @@ class CopilotFormUI(QtWidgets.QWidget):
                                 except Exception:
                                     _move_picked_row_back(r)
                     except Exception:
-                        pass
+                        logger.exception("pickedTable: handling model data changed failed")
 
                 try:
                     m = self.pickedTable.model()
                     m.dataChanged.connect(_on_picked_model_changed)
                 except Exception:
-                    pass
+                    logger.exception("pickedTable: dataChanged signal connection failed")
 
                 def _on_picked_cell_clicked(row, col):
                     if col != 0:
@@ -1381,13 +1267,13 @@ class CopilotFormUI(QtWidgets.QWidget):
                                 if itm is not None and itm.checkState() == QtCore.Qt.Checked:
                                     _move_picked_row_back(row)
                             except Exception:
-                                pass
+                                logger.exception("pickedTable: moving picked row back failed")
                     QtCore.QTimer.singleShot(40, _check_and_move)
 
                 try:
                     self.pickedTable.cellClicked.connect(_on_picked_cell_clicked)
                 except Exception:
-                    pass
+                    logger.exception("pickedTable: cellClicked signal connection failed")
 
 
     def _toggle_rec(self):
@@ -1413,42 +1299,31 @@ class CopilotFormUI(QtWidgets.QWidget):
         try:
             if self.rec_on:
                 self._rec_elapsed = 0
+                
+                # 錄影時間 UI Component
                 if getattr(self, 'recDisplay', None) is not None:
-                        try:
-                            self.recDisplay.display('00:00:00')
-                            # indicate recording via property used by styles.qss
-                            try:
-                                self.recDisplay.setProperty('recording', True)
-                                st = self.recDisplay.style()
-                                try:
-                                    st.unpolish(self.recDisplay)
-                                    st.polish(self.recDisplay)
-                                except Exception:
-                                    pass
-                            except Exception:
-                                pass
-                        except Exception:
-                            pass
+                    try:
+                        self.recDisplay.display('00:00:00')
+                        # indicate recording via property used by styles.qss
+                        self.recDisplay.setProperty('recording', True)
+                        st = self.recDisplay.style()
+                        st.unpolish(self.recDisplay)
+                        st.polish(self.recDisplay)
+                    except Exception:
+                        pass
+
+                # 啟動顯示錄影時間的Timer
                 if getattr(self, '_rec_update_timer', None) is not None:
                     self._rec_update_timer.start()
 
                 # initialize scoring display to 0 when recording starts
-                try:
-                    if getattr(self, 'scoreValueLabel', None) is not None:
-                        try:
-                            self.scoreValueLabel.setText('0')
-                        except Exception:
-                            try:
-                                self.scoreValueLabel.setText(str(0))
-                            except Exception:
-                                pass
-                except Exception:
-                    pass
+                if getattr(self, 'scoreValueLabel', None) is not None:
+                    self.scoreValueLabel.setText('0')
 
                 # start transcription in background thread
                 try:
-                    at = getattr(self, 'azure_transcriber', None)
-                    if at is None:
+                    azure_transcriber_object = getattr(self, 'azure_transcriber', None)
+                    if azure_transcriber_object is None:
                         QtWidgets.QMessageBox.warning(self, 'No Transcriber', 'Azure transcriber not configured.')
                         # revert state
                         self.rec_on = False
@@ -1462,7 +1337,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                     else:
                         # 如果沒有建立過轉錄執行緒，則建立一個新的
                         if getattr(self, '_transcribe_thread', None) is None:
-                            self._transcribe_worker = TranscribeWorker(at)
+                            self._transcribe_worker = TranscribeWorker(azure_transcriber_object)
                             self._transcribe_thread = QtCore.QThread(self)
                             self._transcribe_worker.moveToThread(self._transcribe_thread)
                             self._transcribe_thread.started.connect(self._transcribe_worker.run)
@@ -1741,7 +1616,7 @@ class CopilotFormUI(QtWidgets.QWidget):
 
 def open_applicant_dialog(parent):
     dlg = ApplicantDialog(parent)
-    th = FetchThread()
+    th = FetchApiThread()
 
     def on_result(data):
         try:
@@ -1932,267 +1807,25 @@ if __name__ == '__main__':
     except Exception:
         pass
 
-    class LoginDialog(QtWidgets.QDialog):
-        def __init__(self, parent=None, validate_callback=None):
-            super().__init__(parent)
-            self.setWindowTitle('登入')
-            self.setModal(True)
-            self.setFixedSize(420, 260)
-            self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
-
-            # overall styling moved to styles.qss
-
-            main = QtWidgets.QVBoxLayout(self)
-            # slightly reduce top/border margins to avoid excess vertical gap
-            main.setContentsMargins(12, 8, 12, 12)
-            main.setSpacing(8)
-
-            # create a fixed-height top container and place the title inside it
-            title = QtWidgets.QLabel('請先登入', self)
-            title.setObjectName('title')
-            title.setAlignment(QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft)
-            try:
-                tf = title.font()
-                tf.setPointSize(16)
-                title.setFont(tf)
-            except Exception:
-                pass
-            try:
-                title.setContentsMargins(0, 0, 0, 0)
-            except Exception:
-                pass
-
-            # top area: title only (logo removed)
-            top = QtWidgets.QHBoxLayout()
-            # remove extra internal margins for tighter top spacing
-            try:
-                top.setContentsMargins(0, 0, 0, 0)
-            except Exception:
-                pass            
-            top.addWidget(title)
-            top.addStretch(1)
-            main.addLayout(top)
-
-            # form fields
-            form_widget = QtWidgets.QWidget(self)
-            form_layout = QtWidgets.QFormLayout(form_widget)
-            try:
-                form_layout.setContentsMargins(0, 0, 0, 0)
-                form_layout.setVerticalSpacing(6)
-                form_layout.setHorizontalSpacing(10)
-            except Exception:
-                pass
-            form_layout.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-            form_layout.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
-
-            self.userEdit = QtWidgets.QLineEdit(self)
-            self.userEdit.setPlaceholderText('輸入使用者名稱')
-            # slightly reduce height so dialog content doesn't shift down
-            self.userEdit.setFixedHeight(30)
-            uf = self.userEdit.font(); uf.setPointSize(11); self.userEdit.setFont(uf)
-
-            self.pwEdit = QtWidgets.QLineEdit(self)
-            self.pwEdit.setPlaceholderText('輸入密碼')
-            self.pwEdit.setEchoMode(QtWidgets.QLineEdit.Password)
-            self.pwEdit.setFixedHeight(30)
-            pf = self.pwEdit.font(); pf.setPointSize(11); self.pwEdit.setFont(pf)
-
-            lbl_font = QtGui.QFont()
-            lbl_font.setPointSize(12)
-            lbl_font.setBold(True)
-            lbl_user = QtWidgets.QLabel('帳號：', self)
-            lbl_user.setFont(lbl_font)
-            lbl_pw = QtWidgets.QLabel('密碼：', self)
-            lbl_pw.setFont(lbl_font)
-            # reserve label column width to avoid overlap
-            lbl_user.setFixedWidth(80)
-            lbl_pw.setFixedWidth(80)
-
-            # set nicer spacing for the form
-            try:
-                form_layout.setHorizontalSpacing(12)
-                form_layout.setVerticalSpacing(8)
-            except Exception:
-                pass
-
-            # ensure inputs have enough width/height
-            self.userEdit.setMinimumWidth(280)
-            self.pwEdit.setMinimumWidth(280)
-
-            form_layout.addRow(lbl_user, self.userEdit)
-            form_layout.addRow(lbl_pw, self.pwEdit)
-
-            # remember + show password (wrapped in widget to preserve layout)
-            aux_widget = QtWidgets.QWidget()
-            aux_layout = QtWidgets.QHBoxLayout(aux_widget)
-            aux_layout.setContentsMargins(0, 0, 0, 0)
-            aux_layout.setSpacing(8)
-            self.rememberChk = QtWidgets.QCheckBox('記住我', self)
-            self.showPwBtn = QtWidgets.QPushButton('顯示', self)
-            self.showPwBtn.setCheckable(True)
-            # increase display button size for better touch/click target
-            self.showPwBtn.setFixedSize(80, 30)
-            # styling moved to styles.qss (QPushButton#showPwBtn)
-            try:
-                self.showPwBtn.setObjectName('showPwBtn')
-            except Exception:
-                pass
-            aux_layout.addWidget(self.rememberChk)
-            aux_layout.addStretch(1)
-            aux_layout.addWidget(self.showPwBtn)
-            form_layout.addRow(QtWidgets.QLabel(''), aux_widget)
-
-            main.addWidget(form_widget)
-
-            # buttons
-            btns = QtWidgets.QHBoxLayout()
-            try:
-                btns.setContentsMargins(8, 8, 8, 8)
-                btns.setSpacing(6)
-            except Exception:
-                pass
-            btns.addStretch(1)
-            self.cancelBtn = QtWidgets.QPushButton('取消', self)
-            self.cancelBtn.setObjectName('cancel')
-            self.okBtn = QtWidgets.QPushButton('登入', self)
-            self.okBtn.setObjectName('ok')
-            btns.addWidget(self.cancelBtn)
-            btns.addWidget(self.okBtn)
-            main.addLayout(btns)
-
-            # behavior
-            self._validator = validate_callback
-            self.okBtn.clicked.connect(self._on_ok)
-            self.cancelBtn.clicked.connect(self.reject)
-            self.showPwBtn.toggled.connect(self._on_toggle_showpw)
-            self.userEdit.returnPressed.connect(self.pwEdit.setFocus)
-            self.pwEdit.returnPressed.connect(self._on_ok)
-
-            # loading indicator (hidden by default)
-            self.loadingLabel = QtWidgets.QLabel('驗證中…', self)
-            try:
-                self.loadingLabel.setObjectName('loadingLabel')
-            except Exception:
-                pass
-            self.loadingLabel.setAlignment(QtCore.Qt.AlignCenter)
-            self.loadingLabel.hide()
-            main.addWidget(self.loadingLabel)
-
-            # default focus
-            self.userEdit.setFocus()
-
-        def _on_toggle_showpw(self, checked: bool):
-            self.pwEdit.setEchoMode(QtWidgets.QLineEdit.Normal if checked else QtWidgets.QLineEdit.Password)
-            self.showPwBtn.setText('隱藏' if checked else '顯示')
-
-        def credentials(self):
-            return self.userEdit.text().strip(), self.pwEdit.text()
-
-        def _on_ok(self):
-            username, password = self.credentials()
-            if not self._validator:
-                # no validator provided: accept immediately
-                self.user_payload = {}
-                self.accept()
-                return
-            # disable inputs and show loading
-            self.okBtn.setEnabled(False)
-            self.cancelBtn.setEnabled(False)
-            self.userEdit.setEnabled(False)
-            self.pwEdit.setEnabled(False)
-            self.showPwBtn.setEnabled(False)
-            self.rememberChk.setEnabled(False)
-            self.loadingLabel.show()
-
-            # start background thread to validate credentials
-            class ValidatorThread(QtCore.QThread):
-                result = QtCore.Signal(bool, object)
-                def __init__(self, u, p, validator):
-                    super().__init__()
-                    self.u = u
-                    self.p = p
-                    self.validator = validator
-                def run(self):
-                    try:
-                        ok, payload_or_msg = self.validator(self.u, self.p)
-                    except Exception as e:
-                        ok, payload_or_msg = False, str(e)
-                    self.result.emit(ok, payload_or_msg)
-
-            self._validator_thread = ValidatorThread(username, password, self._validator)
-            self._validator_thread.result.connect(self._on_validation_done)
-            self._validator_thread.finished.connect(self._validator_thread.deleteLater)
-            self._validator_thread.start()
-
-        def _on_validation_done(self, ok: bool, payload_or_msg):
-            # restore UI
-            try:
-                self.okBtn.setEnabled(True)
-                self.cancelBtn.setEnabled(True)
-                self.userEdit.setEnabled(True)
-                self.pwEdit.setEnabled(True)
-                self.showPwBtn.setEnabled(True)
-                self.rememberChk.setEnabled(True)
-            except Exception:
-                pass
-            self.loadingLabel.hide()
-            if ok:
-                self.user_payload = payload_or_msg or {}
-                self.accept()
-            else:
-                msg = str(payload_or_msg) if payload_or_msg else '帳號或密碼錯誤，請重試。'
-                QtWidgets.QMessageBox.warning(self, '登入失敗', msg)
-
-    def validate_credentials(username: str, password: str):
-        """Validate against remote HRMIS API defined in HRMIS_API_URL (.env).
-        Returns (True, payload) on success, or (False, error_message) on failure.
-        """
-        try:
-            from dotenv import load_dotenv
-            load_dotenv()
-        except Exception:
-            pass
-        import json
-        try:
-            base = os.environ.get('HRMIS_API_URL')
-            if not base:
-                return False, 'HRMIS_API_URL not configured in environment (.env)'
-            url = base.rstrip('/') + '/api/users/logincheck'
-            data = json.dumps({'username': username, 'password': password}).encode('utf-8')
-            import urllib.request, urllib.error
-            req = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'})
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                body = resp.read().decode('utf-8')
-                obj = json.loads(body)
-                ok = bool(obj.get('checkresult', False))
-                payload = obj.get('payload') if ok else None
-                return ok, payload
-        except urllib.error.HTTPError as e:
-            try:
-                msg = e.read().decode('utf-8')
-            except Exception:
-                msg = str(e)
-            return False, f'HTTP error: {msg}'
-        except Exception as e:
-            return False, str(e)
+    from LoginDialog import LoginDialog
 
 
     # show login dialog (dialog itself validates and stays open on failure)
-    dlg = LoginDialog(validate_callback=validate_credentials)
+    dlg = LoginDialog()
     if dlg.exec() != QtWidgets.QDialog.Accepted:
         # user cancelled login
         raise SystemExit(0)
     username, password = dlg.credentials()
     user_payload = getattr(dlg, 'user_payload', {}) or {}
 
-    w = CopilotFormUI()
+    copilotFormObject = CopilotFormUI()
     # attach credentials and returned payload to the main window for downstream use
-    w.username = username
-    w.password = password
+    copilotFormObject.username = username
+    copilotFormObject.password = password
     try:
-        w.user_payload = user_payload
+        copilotFormObject.user_payload = user_payload
     except Exception:
-        w.user_payload = {}
+        copilotFormObject.user_payload = {}
 
     # 建立 Azure STT 自動轉錄器（如果環境變數設定正確且 SDK 可用）
     # 存到 azure_transcriber 屬性上以供後續使用
@@ -2209,7 +1842,7 @@ if __name__ == '__main__':
         
         if key and region:
             try:
-                w.azure_transcriber = AzureConversationTranscriber(key=key, region=region, language=LanguageCode.ZH_TW)
+                copilotFormObject.azure_transcriber = AzureConversationTranscriber(key=key, region=region, language=LanguageCode.ZH_TW)
                 print('Azure transcriber configured from environment.')
             except Exception:
                 print('Failed to initialize AzureConversationTranscriber (check SDK and credentials).')
@@ -2221,5 +1854,5 @@ if __name__ == '__main__':
         # azure_stt import may fail if SDK missing — just continue without transcriber
         print('azure_stt not available; run without automatic transcriber configuration.')
 
-    w.showMaximized()
+    copilotFormObject.showMaximized()
     app.exec()

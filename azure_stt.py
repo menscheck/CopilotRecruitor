@@ -7,7 +7,6 @@ import speech_recognition as sr # 僅用於列出設備
 import time
 from datetime import datetime
 import threading
-import wave
 from enum import Enum
 import json
 import uuid # 用於生成 Conversation ID
@@ -16,10 +15,6 @@ try:
     import pyaudio
 except Exception:
     pyaudio = None
-try:
-    from pydub import AudioSegment
-except Exception:
-    AudioSegment = None
 
 
 # --- 1. 定義語系列舉 (重用) ---
@@ -240,11 +235,7 @@ class AzureConversationTranscriber:
         # flush_event: when set, will force the current frames_segment to be written immediately
         # flush_done_event: will be set by the recorder to acknowledge flush completion
         if pyaudio is not None:
-            # use recording start time as base in format yyyy_mm_dd_HH_MM_SS
-            try:
-                start_ts_str = datetime.now().strftime('%Y_%m_%d_%H_%M_%S')
-            except Exception:
-                start_ts_str = str(int(time.time()))
+            start_ts_str = datetime.now().strftime('%Y_%m_%d_%H_%M_%S')
             out_base = f"azure_recording_{start_ts_str}"
 
             # Use external BackgroundRecorder implementation for clarity
@@ -268,6 +259,8 @@ class AzureConversationTranscriber:
 
                 def flush_current_recording_segment(timeout: float = 5.0):
                     """Trigger a flush and return the recorded mp3/wav path (or None)."""
+                    print(f'flush_current_recording_segment at {datetime.now().strftime("%Y-%m-%d %H:%M:%S")} ...')
+                    
                     try:
                         # BackgroundRecorder.flush() returns the path (or None)
                         path = recorder.flush(timeout)
