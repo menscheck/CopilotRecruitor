@@ -1,7 +1,7 @@
 from PySide6 import QtCore
 import threading
 import traceback
-from azure_stt import AzureConversationTranscriber
+from AzureConversationTranscriber import AzureConversationTranscriber
 import logging
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,7 @@ class TranscribeWorker(QtCore.QObject):
     def stop(self):
         try:
             self._stop_event.set()
+            logger.info('Stop event set in TranscribeWorker.')
         except Exception:
             logger.exception('Failed to set stop event in TranscribeWorker.')
 

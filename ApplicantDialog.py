@@ -25,6 +25,7 @@ class ApplicantDialog(QtWidgets.QDialog):
                             src_font = QtGui.QFont(tf)
                 except Exception:
                     src_font = None
+
                 # fallback to parent's font
                 if src_font is None:
                     try:
@@ -33,6 +34,7 @@ class ApplicantDialog(QtWidgets.QDialog):
                             src_font = QtGui.QFont(pf)
                     except Exception:
                         src_font = None
+
             # final fallback: default application font
             if src_font is None:
                 try:
@@ -49,6 +51,7 @@ class ApplicantDialog(QtWidgets.QDialog):
                     pass
         except Exception:
             pass
+
         layout = QtWidgets.QVBoxLayout(self)
         self.table = QtWidgets.QTableWidget(self)
         # ensure table font matches dialog/parent
@@ -61,6 +64,7 @@ class ApplicantDialog(QtWidgets.QDialog):
                     pass
         except Exception:
             pass
+
         self.table.setColumnCount(4)
         self.table.setHorizontalHeaderLabels(['選擇', '部門', '職位', '應徵者姓名'])
         h = self.table.horizontalHeader()
@@ -73,6 +77,7 @@ class ApplicantDialog(QtWidgets.QDialog):
                 pass
         except Exception:
             pass
+
         # install centered checkbox delegate for the selection column
         try:
             if CenteredCheckBoxDelegate is not None:
@@ -100,10 +105,13 @@ class ApplicantDialog(QtWidgets.QDialog):
         btns.addWidget(self.cancelBtn)
         btns.addWidget(self.okBtn)
         layout.addLayout(btns)
+
         self.cancelBtn.clicked.connect(self.reject)
         self.okBtn.clicked.connect(self._on_ok)
+        
         self.table.itemChanged.connect(self._on_item_changed)
         self.selected_applicant_id = None
+        
         # apply dialog/font sizing to buttons and row heights
         try:
             tf = self.font()
@@ -143,15 +151,13 @@ class ApplicantDialog(QtWidgets.QDialog):
                 job_title = ''
                 department_name = ''
                 full_name = ''
+
                 if isinstance(it, dict):
                     applicant_id = it.get('applicant_id')
                     resume_id = it.get('resume_id') or it.get('resumeId')
                     job_title = it.get('job_title') or ''
                     department_name = it.get('department_name') or ''
                     full_name = it.get('full_name') or ''
-                # fallback to other common keys
-                if not applicant_id and isinstance(it, dict):
-                    applicant_id = it.get('id')
 
                 # store applicant_id and resume_id on item roles
                 try:
@@ -159,6 +165,7 @@ class ApplicantDialog(QtWidgets.QDialog):
                     cb.setData(QtCore.Qt.UserRole + 1, resume_id)
                 except Exception:
                     pass
+                
                 cb.setTextAlignment(QtCore.Qt.AlignCenter)
                 self.table.setItem(r, 0, cb)
                 # ensure model's CheckStateRole is set so delegate shows correctly

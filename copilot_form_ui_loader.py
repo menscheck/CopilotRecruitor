@@ -1,22 +1,99 @@
 from PySide6 import QtWidgets, QtCore, QtUiTools, QtWebEngineWidgets, QtGui
 import os
-import traceback
 import threading
 import time
 from datetime import datetime
 import logging
-
+import json
 # module logger
 logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 from TranscribeWorker import TranscribeWorker
 from ApplicantDialog import ApplicantDialog
 from FetchThread import FetchApiThread
+from followups import generate_followups_for_latest_qa
 
 UI_PATH = os.path.join(os.path.dirname(__file__), 'copilot_form.ui')
 
 class CopilotFormUI(QtWidgets.QWidget):
     flushDoneSignal = QtCore.Signal(bool, str)
+    followupsReady = QtCore.Signal(object)
 
+    def _create_question_store_object(self, question_key: str):
+        if question_key not in self._question_store:
+            self._question_store[question_key] = {'mp3_list': [], 'mp3_text': [], 'stt_text': [], 'ai_converted_result': '', 'ai_summary': ''}
+
+    # 把 mp3記錄到store, 另外呼叫LLM轉錄音檔並更新摘要
+    def _add_mp3_into_store(self, question_key: str, mp3_path: str):
+        try:
+            self._create_question_store_object(question_key)
+       
+            # append mp3 path if not already present
+            if mp3_path not in self._question_store[question_key]['mp3_list']:
+                self._question_store[question_key]['mp3_list'].append(mp3_path)
+
+                logger.info(f"_add_mp3_into_store: mp3 {mp3_path} added to question_key {question_key}")
+
+                # spawn a background thread to transcribe the local mp3 and accumulate result
+                def _transcribe_and_accumulate(qk: str, path: str):
+                    try:
+                        # import here to avoid import cycles at module load
+                        import google_genai_local_mp3
+
+                        # perform transcription (may raise)
+                        text = google_genai_local_mp3.transcribe_local_mp3(path)
+
+                        # store the transcription result into mp3_text list
+                        with self._question_store_lock:
+                            self._create_question_store_object(qk)
+                            if 'mp3_text' not in self._question_store[qk] or self._question_store[qk]['mp3_text'] is None:
+                                self._question_store[qk]['mp3_text'] = []
+                            self._question_store[qk]['mp3_text'].append(text)
+
+                    except Exception:
+                        logger.exception("_transcribe_and_accumulate failed for mp3: %s", path)
+
+                    # 把這個問題的mp3_text, stt_text合併後送去genai做整合
+                    try:
+                        from ai_summary import merge_text_and_summary
+                        summary_json = merge_text_and_summary(self._question_store[qk]['stt_text'], self._question_store[qk]['mp3_text'])
+
+                        # summary_json = json.loads(summary)
+                        ai_text = summary_json.get('ai_text') if isinstance(summary_json, dict) else None
+                        ai_summary = summary_json.get('ai_summary') if isinstance(summary_json, dict) else None
+
+                        print(f"Generated merge text for question_key {qk}: {ai_text}")
+                        print(f"Generated summary for question_key {qk}: {ai_summary}")
+
+                        self._question_store[qk]['ai_converted_result'] = ai_text
+                        self._question_store[qk]['ai_summary'] = ai_summary
+
+                        # 在 UI 主線程更新摘要文字框（aiTextEdit），使用 singleShot 保證在 Qt 主線程執行
+                        try:
+                            sn = globals().get('_azure_summary_notifier')
+                            if sn is not None:
+                                sn.summaryReady.emit(ai_summary or '', ai_text or '')
+                            else:
+                                logger.warning('_azure_summary_notifier not found in globals, falling back to singleShot')
+
+                        except Exception:
+                            logger.exception('Failed to schedule UI update for ai_summary')
+
+                        
+                    except Exception:
+                        logger.exception("Failed to import merge_text_and_summary from google_genai_summary")
+
+
+
+                th = threading.Thread(target=_transcribe_and_accumulate, args=(question_key, mp3_path), daemon=True)
+                th.start()
+            else:
+                logger.info(f"_add_mp3_into_store: mp3 {mp3_path} already exists for question_key {question_key}")
+
+        except Exception:
+            logger.exception("_add_mp3_into_list failed")
+
+    # 處理 flush 完成事件
     def _flush_done_handler(self, ok: bool, mp3_path: str = None):
         try:
             logger.info(f"INFO: _flush_done_handler invoked - ok={ok}, mp3_path={mp3_path}")
@@ -29,8 +106,12 @@ class CopilotFormUI(QtWidgets.QWidget):
             self.flushBtn.setEnabled(True)
             if ok:
                 self.flushBtn.setText('完成')
+
                 if mp3_path:
-                    logger.info(f'已產生: {mp3_path}')
+                    logger.info(f'_flush_done_handler 已產生: {mp3_path}')
+
+                    qkey = self._get_top_question_key()
+                    self._add_mp3_into_store(qkey, mp3_path)
             else:
                 self.flushBtn.setText('失敗')
                 logger.error('未能確認輸出檔案，請檢查 console 與 mp3/ 目錄')
@@ -39,8 +120,8 @@ class CopilotFormUI(QtWidgets.QWidget):
 
     def get_flush_function(self):
         try:
-            import azure_stt
-            flush_fn = getattr(azure_stt, '_azure_flush_current_segment', None)
+            import AzureConversationTranscriber
+            flush_fn = getattr(AzureConversationTranscriber, '_azure_flush_current_segment', None)
         except Exception:
             flush_fn = None
         
@@ -70,6 +151,19 @@ class CopilotFormUI(QtWidgets.QWidget):
         self.generateBtn = self.findChild(QtWidgets.QPushButton, 'generateBtn')
         self.tableWidget = self.findChild(QtWidgets.QTableWidget, 'tableWidget')
 
+        # 初始狀態: 未選擇應徵者時將主要動作按鈕設為 disabled
+        try:
+            if getattr(self, 'passBtn', None) is not None:
+                self.passBtn.setEnabled(False)
+            if getattr(self, 'rejectBtn', None) is not None:
+                self.rejectBtn.setEnabled(False)
+            if getattr(self, 'recBtn', None) is not None:
+                self.recBtn.setEnabled(False)
+            if getattr(self, 'generateBtn', None) is not None:
+                self.generateBtn.setEnabled(False)
+        except Exception:
+            logger.exception('Failed to set initial enabled state for action buttons')
+
         # checkbox 置中的class
         # Delegate for larger centered checkboxes in the first column
         try:
@@ -80,7 +174,7 @@ class CopilotFormUI(QtWidgets.QWidget):
 
         # make checkbox single-line height size
         self._checkbox_delegate = CenteredCheckBoxDelegate(self, size=20)
-        self.aiTextEdit = self.findChild(QtWidgets.QTextEdit, 'aiTextEdit')
+        #self.aiTextEdit = self.findChild(QtWidgets.QTextEdit, 'aiTextEdit')
         self.timelineTextEdit = self.findChild(QtWidgets.QTextEdit, 'timelineTextEdit')
         self.extTextEdit = self.findChild(QtWidgets.QTextEdit, 'extTextEdit')
 
@@ -149,6 +243,10 @@ class CopilotFormUI(QtWidgets.QWidget):
                             self.flushBtn.setText('輸出')
                             # compact styling will be applied by styles.qss if present
                             self.flushBtn.setMinimumSize(72, 28)
+                            try:
+                                self.flushBtn.setEnabled(False)
+                            except Exception:
+                                logger.exception('Failed to set flushBtn initial disabled state')
                         gen_layout.addWidget(self.flushBtn)
 
 
@@ -165,7 +263,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                                 # 連接 flushDone Signal 到處理程序
                                 self.flushDoneSignal.connect(self._flush_done_handler, QtCore.Qt.ConnectionType.UniqueConnection)
                                 
-                                print(f"INFO: flush button pressed at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+                                logger.info(f"flush button pressed at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
                                 self.flushBtn.setEnabled(False)
                                 self.flushBtn.setText('輸出中...')
 
@@ -173,7 +271,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                                 def _save_mp3_worker():
                                     start_ts = time.time()
                                     start_ts_str = datetime.fromtimestamp(start_ts).strftime('%Y-%m-%d %H:%M:%S')
-                                    print(f"DEBUG: _save_mp3_worker started at {start_ts_str}")
+                                    logger.debug(f"_save_mp3_worker started at {start_ts_str}")
                                     ok = False
                                     mp3_path = None
                                     res = None
@@ -184,8 +282,8 @@ class CopilotFormUI(QtWidgets.QWidget):
 
                                         try:
                                             res = flush_fn(timeout = 5.0)
-                                        except Exception as e:
-                                            print('flush_fn call error', e)
+                                        except Exception:
+                                            logger.exception('flush_fn call error')
                                             res = None
 
                                         mp3_path = res
@@ -194,20 +292,38 @@ class CopilotFormUI(QtWidgets.QWidget):
                                         # if OK, attempt to find new mp3 in mp3/ dir created after start_ts
                                         try:
                                             mp3_dir = os.path.join(os.path.dirname(__file__), 'mp3')
-                                            if os.path.isdir(mp3_dir):
+                                            # immediate scan + short polling to tolerate async conversion
+                                            found = None
+                                            def scan_once():
                                                 cand = []
-                                                for fn in os.listdir(mp3_dir):
-                                                    if fn.lower().endswith('.mp3') or fn.lower().endswith('.wav'):
-                                                        p = os.path.join(mp3_dir, fn)
-                                                        try:
-                                                            m = os.path.getmtime(p)
-                                                            if m >= start_ts - 2:
-                                                                cand.append((m, p))
-                                                        except Exception:
-                                                            logger.exception("flush worker: os.path.getmtime failed for %s", p)
+                                                if os.path.isdir(mp3_dir):
+                                                    for fn in os.listdir(mp3_dir):
+                                                        if fn.lower().endswith('.mp3') or fn.lower().endswith('.wav'):
+                                                            p = os.path.join(mp3_dir, fn)
+                                                            try:
+                                                                m = os.path.getmtime(p)
+                                                                if m >= start_ts - 2:
+                                                                    cand.append((m, p))
+                                                            except Exception:
+                                                                logger.exception("flush worker: os.path.getmtime failed for %s", p)
                                                 if cand:
                                                     cand.sort(reverse=True)
-                                                    mp3_path = cand[0][1]
+                                                    return cand[0][1]
+                                                return None
+
+                                            # first immediate attempt
+                                            if os.path.isdir(mp3_dir):
+                                                found = scan_once()
+
+                                            # if not found, poll briefly for conversion to finish
+                                            if not found:
+                                                end_time = time.time() + 6.0
+                                                while time.time() < end_time and not found:
+                                                    time.sleep(0.4)
+                                                    found = scan_once()
+
+                                            if found:
+                                                mp3_path = found
                                         except Exception:
                                             logger.exception("flush worker: scanning mp3 dir failed")
                                             mp3_path = None
@@ -233,6 +349,23 @@ class CopilotFormUI(QtWidgets.QWidget):
                                 logger.exception("flush click error: %s", e)
 
                         self.flushBtn.clicked.connect(_on_flush_clicked)
+
+                        # add a button to view the current question_store contents
+                        try:
+                            self.viewStoreBtn = QtWidgets.QPushButton('檢視Store', parent_for_flush)
+                            self.viewStoreBtn.setObjectName('viewStoreBtn')
+                            self.viewStoreBtn.setMinimumSize(84, 28)
+                            try:
+                                self.viewStoreBtn.setEnabled(False)
+                            except Exception:
+                                logger.exception('Failed to set viewStoreBtn initial disabled state')
+                            gen_layout.addWidget(self.viewStoreBtn)
+                            try:
+                                self.viewStoreBtn.clicked.connect(self._show_question_store_dialog)
+                            except Exception:
+                                logger.exception('Failed to connect viewStoreBtn clicked')
+                        except Exception:
+                            logger.exception('viewStoreBtn: creation or add failed')
 
                     except Exception:
                         logger.exception("gen_layout/flushBtn setup failed")
@@ -277,7 +410,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 self.aiDialogTextEdit.setObjectName('aiDialogTextEdit')
                 try:
                     f3 = self.aiDialogTextEdit.font()
-                    f3.setPointSize(12)
+                    f3.setPointSize(16)
                     self.aiDialogTextEdit.setFont(f3)
                 except Exception:
                     logger.exception("aiDialogTextEdit: setting font failed")
@@ -321,9 +454,79 @@ class CopilotFormUI(QtWidgets.QWidget):
         self.azure_transcriber = None
         # per-question transcription accumulator and periodic summary timer
         self._rec_question_acc = {}
+        # per-question persistent storage for related data
+        # keys are like 'q123' or '__top'
+        self._question_store = {}
+        # lock to protect concurrent access to _question_store from background threads
+        self._question_store_lock = threading.Lock()
         self._summary_timer = None
+
+
+
+        # register callback for background recorder mp3 events
+        try:
+            # prefer registering callback directly into BackgroundRecorder module globals
+            try:
+                import BackgroundRecorder
+                # create a small QObject notifier with a signal so background threads can emit safely
+                class _MP3Notifier(QtCore.QObject):
+                    mp3Ready = QtCore.Signal(str)
+
+                notifier = _MP3Notifier(self)
+                try:
+                    notifier.mp3Ready.connect(self._record_mp3_path)
+                except Exception:
+                    logger.exception('Failed to connect notifier.mp3Ready to _record_mp3_path')
+
+
+
+                # create a summary notifier so background threads can emit summaries to the UI
+                class _SummaryNotifier(QtCore.QObject):
+                    summaryReady = QtCore.Signal(str, str)
+
+                summary_notifier = _SummaryNotifier(self)
+                try:
+                    def _on_summary_ready(ai_summary, ai_text):
+                        try:
+                            if getattr(self, 'timelineTextEdit', None) is not None and ai_summary is not None:
+                                self.timelineTextEdit.setPlainText(ai_summary)
+                        except Exception:
+                            logger.exception('summary_notifier: failed to set timelineTextEdit')
+
+                        try:
+                            if getattr(self, 'aiDialogTextEdit', None) is not None and ai_text is not None:
+                                self.aiDialogTextEdit.setPlainText(ai_text)
+                        except Exception:
+                            logger.exception('summary_notifier: failed to set aiDialogTextEdit')
+
+                    summary_notifier.summaryReady.connect(_on_summary_ready)
+                except Exception:
+                    logger.exception('Failed to connect summary notifier')
+
+                globals()['_azure_summary_notifier'] = summary_notifier
+                logger.info('Registered _azure_summary_notifier in globals')
+
+                # register user callback to emit the notifier signal (thread-safe queued delivery)
+                BackgroundRecorder._azure_recorder_mp3_user_callback = (lambda p, n=notifier: n.mp3Ready.emit(p))
+                logger.info(f"Registered _azure_recorder_mp3_user_callback on BackgroundRecorder: {repr(getattr(BackgroundRecorder, '_azure_recorder_mp3_user_callback', None))}")
+                # also keep a local reference in this module namespace for redundancy
+                globals()['_azure_recorder_mp3_user_callback'] = BackgroundRecorder._azure_recorder_mp3_user_callback
+                globals()['_azure_recorder_mp3_notifier'] = notifier
+                logger.info(f"Also stored _azure_recorder_mp3_user_callback and notifier in copilot_form_ui_loader globals")
+            except Exception:
+                # fallback: register in this module's globals (older approach)
+                globals()['_azure_recorder_mp3_user_callback'] = (lambda p: QtCore.QTimer.singleShot(0, lambda: self._record_mp3_path(p)))
+                logger.info(f"Registered _azure_recorder_mp3_user_callback in copilot_form_ui_loader globals: {repr(globals().get('_azure_recorder_mp3_user_callback'))}")
+
+
+        except Exception:
+            logger.exception("Failed to register _azure_recorder_mp3_callback")
+
+
+
         # incremental id for questions so accumulators follow items when moved
         self._next_question_id = 1
+
         # emphasize score value label: bold + noticeable color
         try:
             self.scoreValueLabel = self.findChild(QtWidgets.QLabel, 'scoreValueLabel')
@@ -340,6 +543,8 @@ class CopilotFormUI(QtWidgets.QWidget):
                 # color moved to styles.qss (QLabel#scoreValueLabel)
         except Exception:
             logger.exception("scoreValueLabel: setup failed")
+
+        # 左上角放Logo
         # replace the top-left title text with a logo image if available
         try:
             title_label = self.findChild(QtWidgets.QLabel, 'titleLabel')
@@ -383,6 +588,8 @@ class CopilotFormUI(QtWidgets.QWidget):
                     logger.info("No logo file found; keeping title text.")
         except Exception:
             logger.exception("title_label: unexpected error during logo handling")
+
+
         # digital time display (QLCDNumber) next to REC
         try:
             self.recDisplay = self.findChild(QtWidgets.QLCDNumber, 'recTimeDisplay')
@@ -424,56 +631,6 @@ class CopilotFormUI(QtWidgets.QWidget):
                     self.selectApplicantBtn = None
                 # keep a reference for later
                 self._pass_reject_panel = control_frame
-            else:
-                # fallback: create an independent PASS/REJECT panel (legacy behavior)
-                try:
-                    pr_panel = QtWidgets.QGroupBox(self)
-                    pr_panel.setObjectName('passRejectPanel')
-                    pr_panel.setTitle('')
-                    pr_layout = QtWidgets.QHBoxLayout(pr_panel)
-                    pr_layout.setContentsMargins(6, 6, 6, 6)
-                    pr_layout.setSpacing(8)
-                    if getattr(self, 'passBtn', None) is not None:
-                        try:
-                            self.passBtn.setParent(pr_panel)
-                            pr_layout.addWidget(self.passBtn)
-                        except Exception:
-                            logger.exception("rejectBtn: setParent or addWidget failed")
-                    if getattr(self, 'rejectBtn', None) is not None:
-                        try:
-                            self.rejectBtn.setParent(pr_panel)
-                            pr_layout.addWidget(self.rejectBtn)
-                        except Exception:
-                            logger.exception("rejectBtn: setParent or addWidget failed")
-                    # add a Select Applicant button to open modal for choosing applicants
-                    try:
-                        self.selectApplicantBtn = QtWidgets.QPushButton('選擇應徵者', pr_panel)
-                        self.selectApplicantBtn.setObjectName('selectApplicantBtn')
-                        sbf = self.selectApplicantBtn.font(); sbf.setPointSize(12); self.selectApplicantBtn.setFont(sbf)
-                        pr_layout.addWidget(self.selectApplicantBtn)
-                    except Exception:
-                        logger.exception("selectApplicantBtn creation failed")
-                        self.selectApplicantBtn = None
-
-                    # place the new panel into the topBarWidget layout if available, otherwise attach to the main layout
-                    try:
-                        top = self.findChild(QtWidgets.QWidget, 'topBarWidget')
-                        if top is not None and top.layout() is not None:
-                            top.layout().addWidget(pr_panel)
-                        else:
-                            # place at the left of this widget's top-level layout
-                            try:
-                                lay = self.layout()
-                                if lay is not None:
-                                    lay.insertWidget(0, pr_panel)
-                            except Exception:
-                                logger.exception("topBarWidget layout insert failed")
-                    except Exception:
-                        logger.exception("placing pass/reject panel failed")
-                    # keep reference
-                    self._pass_reject_panel = pr_panel
-                except Exception:
-                    logger.exception("pass/reject panel setup failed")
         except Exception:
             logger.exception("pass/reject panel or controlFrame handling failed")
 
@@ -792,68 +949,171 @@ class CopilotFormUI(QtWidgets.QWidget):
 
 
         if self.generateBtn:
-            self.generateBtn.clicked.connect(lambda: None)
-        if getattr(self, 'selectApplicantBtn', None):
+            # connect a signal to update UI from worker thread
             try:
-                self.selectApplicantBtn.clicked.connect(lambda: open_applicant_dialog(self))
+                def _on_followups_ready(payload):
+                    try:
+                        out_text, results = payload
+                    except Exception:
+                        out_text = str(payload)
+                        results = None
+                    try:
+                        if getattr(self, 'extTextEdit', None) is not None:
+                            self.extTextEdit.setPlainText(out_text)
+                    except Exception:
+                        logger.exception('Failed to update extTextEdit with results (signal)')
+                    try:
+                        if getattr(self, 'timelineTextEdit', None) is not None:
+                            status_line = '已產生追問' if results else '未產生追問或發生錯誤'
+                            self.timelineTextEdit.append(status_line)
+                    except Exception:
+                        logger.exception('Failed to append status to timelineTextEdit (signal)')
+                    try:
+                        self.generateBtn.setEnabled(True)
+                        self.generateBtn.setText('產生')
+                    except Exception:
+                        pass
+                    try:
+                        if not results:
+                            QtWidgets.QMessageBox.information(self, 'Info', '未產生追問或發生錯誤，請查看日誌')
+                    except Exception:
+                        pass
+
+                self.followupsReady.connect(_on_followups_ready)
             except Exception:
-                logger.exception("selectApplicantBtn: connecting clicked signal failed")
+                logger.exception('Failed to connect followupsReady signal')
+
+            def _on_generate_clicked():
+                try:
+                    # UI: show busy message immediately and disable button
+                    try:
+                        if getattr(self, 'extTextEdit', None) is not None:
+                            self.extTextEdit.setPlainText('產生中, 請稍等')
+                    except Exception:
+                        logger.exception('Failed to set extTextEdit to busy message')
+
+                    try:
+                        self.generateBtn.setEnabled(False)
+                        self.generateBtn.setText('產生中...')
+                    except Exception:
+                        pass
+
+                    # gather inputs for generator
+                    def _worker():
+                        try:
+                            # determine question (top row, column 2) if present
+                            question = ''
+                            try:
+                                if getattr(self, 'tableWidget', None) is not None and self.tableWidget.rowCount() > 0:
+                                    it = self.tableWidget.item(0, 2)
+                                    if it is not None:
+                                        question = it.text() or ''
+                            except Exception:
+                                logger.exception('Failed to read question from tableWidget')
+
+                            logger.info(f'Generating followups for question: {question}')
+
+                            # conversation: prefer STT realtime, fallback to timeline
+                            conversation = self._question_store['q1']['ai_converted_result']
+                            logger.info(f'conversation for followups: {conversation}')
+
+                            # call the followups generator (use my_llm_call by default)
+                            try:
+                                results = generate_followups_for_latest_qa(
+                                    question=question,
+                                    conversation=conversation,
+                                    num_questions=3,
+                                )
+                            except Exception as e:
+                                logger.exception('generate_followups_for_latest_qa failed')
+                                results = []
+
+                            # format results for display
+                            try:
+                                if results:
+                                    lines = []
+                                    for i, fq in enumerate(results):
+                                        try:
+                                            qtext = getattr(fq, 'question', str(fq))
+                                        except Exception:
+                                            qtext = str(fq)
+                                        lines.append(f"{i+1}. {qtext}")
+                                    out_text = '\n'.join(lines)
+
+                                else:
+                                    out_text = '未產生追問或發生錯誤'
+                            except Exception:
+                                out_text = '處理結果時發生錯誤'
+
+                            # schedule UI update on main thread
+                            def _update_followup_ui():
+                                logger.info('Updating UI with generated followups, out_text={out_text}')
+                                try:
+                                    if getattr(self, 'extTextEdit', None) is not None:
+                                        self.extTextEdit.setPlainText(out_text)
+                                except Exception:
+                                    logger.exception('Failed to update extTextEdit with results')
+
+                                try:
+                                    self.generateBtn.setEnabled(True)
+                                    self.generateBtn.setText('產生')
+                                except Exception:
+                                    pass
+
+                            try:
+                                try:
+                                    self.followupsReady.emit((out_text, results))
+                                except Exception:
+                                    # fallback to QTimer if emission fails
+                                    QtCore.QTimer.singleShot(0, _update_followup_ui)
+                            except Exception:
+                                logger.exception('Failed to schedule UI update after generating followups')
+
+                        except Exception:
+                            logger.exception('Unexpected error in _worker')
+                            def _err_ui():
+                                try:
+                                    if getattr(self, 'extTextEdit', None) is not None:
+                                        self.extTextEdit.setPlainText('產生失敗')
+                                except Exception:
+                                    pass
+                                try:
+                                    self.generateBtn.setEnabled(True)
+                                    self.generateBtn.setText('產生')
+                                except Exception:
+                                    pass
+                            try:
+                                QtCore.QTimer.singleShot(0, _err_ui)
+                            except Exception:
+                                pass
+
+                    t = threading.Thread(target=_worker, daemon=True)
+                    t.start()
+
+                except Exception:
+                    logger.exception('Error in _on_generate_clicked')
+
+            self.generateBtn.clicked.connect(_on_generate_clicked)
+        
+        if self.selectApplicantBtn:
+            self.selectApplicantBtn.clicked.connect(lambda: open_applicant_dialog(self))
+
 
         # populate table placeholder data
+        # NOTE: do NOT populate default suggested questions at startup.
+        # Clear any design-time placeholder rows so the table starts empty.
         if self.tableWidget:
             try:
                 # disable in-place editing for the main table; delegate handles checkbox interaction
                 self.tableWidget.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
             except Exception:
                 logger.exception("tableWidget: setEditTriggers NoEditTriggers failed")
-            for r in range(self.tableWidget.rowCount()):
-                item0 = QtWidgets.QTableWidgetItem()
-                # make checkbox item user-checkable so delegate and model updates work
-                try:
-                    item0.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
-                except Exception:
-                    logger.exception("tableWidget: setting item0 flags failed")
-                item0.setCheckState(QtCore.Qt.Unchecked)
-                # assign a stable question id so accumulators follow the item when moved
 
-                try:
-                    qid = getattr(self, '_next_question_id', 1)
-                    item0.setData(QtCore.Qt.UserRole, qid)
-                    try:
-                        self._next_question_id = qid + 1
-                    except Exception:
-                        self._next_question_id = qid + 1
-                except Exception:
-                    logger.exception("tableWidget: setting _next_question_id failed")
-                
-                item0.setTextAlignment(QtCore.Qt.AlignCenter)
-                self.tableWidget.setItem(r, 0, item0)
-                
-                try:
-                    idx0 = self.tableWidget.model().index(r, 0)
-                    self.tableWidget.model().setData(idx0, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
-                except Exception:
-                    logger.exception("tableWidget: setting check state failed")
+            try:
+                self.tableWidget.setRowCount(0)
+            except Exception:
+                logger.exception("tableWidget: clearing placeholder rows failed")
 
-                item1 = QtWidgets.QTableWidgetItem('追問')
-                item1.setFlags(item1.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
-                self.tableWidget.setItem(r, 1, item1)
-                # use a wrapping item for potentially long question text
-                item2 = QtWidgets.QTableWidgetItem(f'範例題目 {r+1} — 這是一個測試的長文字範例，用來示範換行顯示。如果題目內容很多，應該會自動換行顯示多行。')
-                item2.setFlags(item2.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
-                item2.setTextAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
-                self.tableWidget.setItem(r, 2, item2)
-                # add content button in new "內容" column (index 3)
-
-                try:
-                    from functools import partial
-                    btn = QtWidgets.QPushButton('內容')
-                    btn.setObjectName(f'contentBtn_top_{r}')
-                    btn.setFixedWidth(84)
-                    btn.clicked.connect(partial(self._show_question_content_by_widget, self.tableWidget, btn))
-                    self.tableWidget.setCellWidget(r, 3, btn)
-                except Exception:
-                    logger.exception("tableWidget: adding content button failed")
 
             # enable word wrap and make rows resize to contents so long text becomes multi-line
             self.tableWidget.setWordWrap(True)
@@ -909,6 +1169,8 @@ class CopilotFormUI(QtWidgets.QWidget):
                     logger.exception("tableWidget: resizing rows to contents failed")
             except Exception:
                 logger.exception("tableWidget: setting item delegate for column 0 failed")
+
+
             # timer to debounce resizeRowsToContents during window resize/maximize
             try:
                 self._row_resize_timer = QtCore.QTimer(self)
@@ -1276,14 +1538,16 @@ class CopilotFormUI(QtWidgets.QWidget):
                 except Exception:
                     logger.exception("pickedTable: cellClicked signal connection failed")
 
-
+    # Toggle REC button handler
     def _toggle_rec(self):
         """
         按下REC按鈕時的處理
         """
-
         # 用來記錄目前錄音狀態的Flag
         self.rec_on = not getattr(self, 'rec_on', False)
+
+        logger.info(f"REC button toggled, rec_on={self.rec_on}")
+        # debug prints removed; rely on logging
 
         # 依據rec_on的狀態進行UI顯示處理
         # update icon to reflect state
@@ -1294,7 +1558,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 elif not self.rec_on and getattr(self, '_rec_icon_off', None) is not None:
                     self.recBtn.setIcon(self._rec_icon_off)
         except Exception:
-            pass
+            logger.exception("Failed to update recBtn icon")
     
         # start/stop the rec timer and reset when starting
         try:
@@ -1349,51 +1613,47 @@ class CopilotFormUI(QtWidgets.QWidget):
                                 pass
 
                             # ensure summary timer exists (will be started when recording starts)
-                            try:
-                                if getattr(self, '_summary_timer', None) is None:
-                                    self._summary_timer = QtCore.QTimer(self)
-                                    self._summary_timer.setInterval(60 * 1000)  # 1 minute
-                                    self._summary_timer.setSingleShot(False)
-                                    try:
-                                        self._summary_timer.timeout.connect(self._flush_current_question_summary)
-                                    except Exception:
-                                        logger.exception("Failed to connect summary timer timeout signal")
-                            except Exception:
-                                logger.exception("Failed to ensure summary timer exists")
-
-                            def _transcribeworker_on_finished():
-                                try:
-                                    self._transcribe_thread.quit()
-                                except Exception:
-                                    logger.exception("transcribe worker: quitting thread failed")
-                                try:
-                                    self._transcribe_thread.wait(2000)
-                                except Exception:
-                                    logger.exception("transcribe worker: waiting for thread failed")
-                                self._transcribe_worker = None
-                                self._transcribe_thread = None
+                            # try:
+                            #     if getattr(self, '_summary_timer', None) is None:
+                            #         self._summary_timer = QtCore.QTimer(self)
+                            #         self._summary_timer.setInterval(60 * 1000)  # 1 minute
 
                             try:
-                                self._transcribe_worker.TranscribeWorker_FinishedSignal.connect(_transcribeworker_on_finished)
+                                # Ensure cleanup runs in the main (GUI) thread to avoid waiting on the current thread.
+                                # Use QTimer.singleShot(0, ...) which queues a call on the main thread.
+                                self._transcribe_worker.TranscribeWorker_FinishedSignal.connect(
+                                    lambda: QtCore.QTimer.singleShot(0, self._notify_transcribe_finished)
+                                )
                             except Exception:
                                 logger.exception("Failed to connect finished signal from transcribe worker")
 
                             self._transcribe_thread.start()
                             
-                            # start summary timer when transcription thread starts
-                            try:
-                                if getattr(self, '_summary_timer', None) is not None:
-                                    try:
-                                        self._summary_timer.start()
-                                    except Exception:
-                                        logger.exception("Failed to start summary timer")
-                            except Exception:
-                                logger.exception("Failed to check or start summary timer")
                 except Exception:
                     logger.exception("Failed to start transcription thread")
-            else:
+            else:   # 按下REC 停止錄影
+                logger.info("Stopping recording...")
+                try:
+                    ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                    elapsed = getattr(self, '_rec_elapsed', None)
+                    logger.info(f"REC stopped at {ts}, elapsed={elapsed}")
+                    thr = getattr(self, '_transcribe_thread', None)
+                    worker_present = getattr(self, '_transcribe_worker', None) is not None
+                    logger.debug(f"transcribe_thread present={thr is not None}, transcribe_worker present={worker_present}")
+                    summary_timer = getattr(self, '_summary_timer', None)
+                    logger.debug(f"summary_timer running={(summary_timer is not None and summary_timer.isActive()) if summary_timer is not None else False}")
+                    # log current top question store sizes for quick inspection
+                    try:
+                        qcount = len(getattr(self, '_question_store', {}))
+                        logger.info(f"_question_store entries={qcount}")
+                    except Exception:
+                        pass
+                except Exception:
+                    logger.exception("Failed to emit stopping logs")
+
                 if getattr(self, '_rec_update_timer', None) is not None:
                     self._rec_update_timer.stop()
+
                 # revert color to stopped (gray)
                 try:
                     if getattr(self, 'recDisplay', None) is not None:
@@ -1414,9 +1674,11 @@ class CopilotFormUI(QtWidgets.QWidget):
                 try:
                     if getattr(self, '_transcribe_worker', None) is not None:
                         try:
+                            logger.info("Stopping transcribe worker...")
                             self._transcribe_worker.stop()
                         except Exception:
                             logger.exception("Failed to stop transcribe worker")
+
                     # stop summary timer when recording stops
                     try:
                         if getattr(self, '_summary_timer', None) is not None:
@@ -1426,10 +1688,11 @@ class CopilotFormUI(QtWidgets.QWidget):
                                 logger.exception("Failed to stop summary timer")
                     except Exception:
                         logger.exception("Failed to check or stop summary timer")
-                    if getattr(self, '_transcribe_thread', None) is not None:
+                    thr = getattr(self, '_transcribe_thread', None)
+                    if thr is not None:
                         try:
-                            self._transcribe_thread.quit()
-                            self._transcribe_thread.wait(2000)
+                            thr.quit()
+                            thr.wait(2000)
                         except Exception:
                             logger.exception("Failed to quit/wait transcribe thread")
                     self._transcribe_worker = None
@@ -1440,6 +1703,7 @@ class CopilotFormUI(QtWidgets.QWidget):
             logger.exception("Failed to clean up transcribe worker and thread")
         # no popup: keep REC toggle silent
 
+    # 錄影時間更新的Timer處理
     def _update_rec_time(self):
         try:
             self._rec_elapsed = getattr(self, '_rec_elapsed', 0) + 1
@@ -1454,35 +1718,106 @@ class CopilotFormUI(QtWidgets.QWidget):
         except Exception:
             logger.exception("Failed to update recording elapsed time")
 
+    # Determine the key for the current topmost question
+    def _get_top_question_key(self) -> str:
+        """Determine the key for the current topmost question.
+            Returns:
+            str: The question key, e.g. 'q1', 'q2', or '__top' if no question is found.
+        """
+
+        qkey = '__top'
+        try:
+            if getattr(self, 'tableWidget', None) is not None and self.tableWidget.rowCount() > 0:
+                it = self.tableWidget.item(0, 0)
+                if it is not None:
+                    qid = it.data(QtCore.Qt.UserRole)
+                    if qid is not None:
+                        qkey = f'q{qid}'
+        except Exception:
+            qkey = '__top'
+        return qkey
+
+    # Add an mp3 path into the question store
+    def _record_mp3_path(self, mp3_path: str):
+        """Called on the GUI thread when BackgroundRecorder creates an mp3 file.
+        Append the path into the current top question's `mp3_list`.
+        """
+        try:
+            logger.info(f"callback function, _record_mp3_path invoked with path: {mp3_path}")
+
+            if not mp3_path:
+                return
+            
+            qkey = self._get_top_question_key()
+            self._add_mp3_into_store(qkey, mp3_path)
+        except Exception:
+            logger.exception("_record_mp3_path failed")
+
+    # 用來除錯用的按鈕, 按下時, 顯示這個目前store裡的內容
+    def _show_question_store_dialog(self):
+        """Show a modal dialog containing the current `self._question_store` as readable JSON."""
+        try:
+            import json
+            dlg = QtWidgets.QDialog(self)
+            dlg.setWindowTitle('Question Store')
+            dlg.resize(820, 560)
+            lo = QtWidgets.QVBoxLayout(dlg)
+            te = QtWidgets.QPlainTextEdit(dlg)
+            te.setReadOnly(True)
+            try:
+                text = json.dumps(self._question_store, ensure_ascii=False, indent=2)
+            except Exception:
+                try:
+                    text = str(self._question_store)
+                except Exception:
+                    text = '<unable to render question_store>'
+            te.setPlainText(text)
+            lo.addWidget(te)
+            btns = QtWidgets.QHBoxLayout()
+            btns.addStretch(1)
+            close = QtWidgets.QPushButton('關閉', dlg)
+            close.clicked.connect(dlg.accept)
+            btns.addWidget(close)
+            lo.addLayout(btns)
+            dlg.exec()
+        except Exception:
+            logger.exception('_show_question_store_dialog failed')
+
+    # 按下REC 錄影結束時
+    def _notify_transcribe_finished(self):
+        """Cleanup handler invoked on the GUI thread when the transcribe worker signals finished."""
+        try:
+            logger.info("_notify_transcribe_finished invoked")
+            thr = getattr(self, '_transcribe_thread', None)
+            if thr is not None:
+                try:
+                    thr.quit()
+                except Exception:
+                    logger.exception("transcribe worker: quitting thread failed")
+                try:
+                    thr.wait(2000)
+                except Exception:
+                    logger.exception("transcribe worker: waiting for thread failed")
+        except Exception:
+            logger.exception("transcribe worker: finished handler failed")
+        finally:
+            self._transcribe_worker = None
+            self._transcribe_thread = None
+
+    # 處理轉錄文字的UI更新
     def _on_transcribed_text(self, text: str):
         try:
             # Accumulate transcription for the current topmost question and also append to visible STT area
-            # determine topmost question index (use row 0 as current topmost)
-            top_idx = 0
             try:
-                # if table exists and has rows, use first non-empty row index as top
-                if getattr(self, 'tableWidget', None) is not None and self.tableWidget.rowCount() > 0:
-                    top_idx = 0
-            except Exception:
-                top_idx = 0
+                qkey = self._get_top_question_key()
 
-            try:
-                # find qid for current topmost question (checkbox in column 0)
-                qid = None
+                # append to per-question STT list
                 try:
-                    if getattr(self, 'tableWidget', None) is not None and self.tableWidget.rowCount() > 0:
-                        it = self.tableWidget.item(0, 0)
-                        if it is not None:
-                            qid = it.data(QtCore.Qt.UserRole)
+                    self._create_question_store_object(qkey)
+                    self._question_store[qkey]['stt_text'].append(text)
                 except Exception:
-                    qid = None
-                if qid is None:
-                    qkey = '__top'
-                else:
-                    qkey = f'q{qid}'
-                acc = self._rec_question_acc.get(qkey, '')
-                acc = (acc + ' ' + text).strip() if acc else text
-                self._rec_question_acc[qkey] = acc
+                    logger.exception("_on_transcribed_text: failed to append to question_store")
+
             except Exception:
                 logger.exception("Failed to accumulate transcribed text for current question")
 
@@ -1492,53 +1827,11 @@ class CopilotFormUI(QtWidgets.QWidget):
                     self.sttTextEdit.append(text)
                 except Exception:
                     logger.exception("Failed to append text to sttTextEdit")
-            elif getattr(self, 'timelineTextEdit', None) is not None:
-                try:
-                    self.timelineTextEdit.append(text)
-                except Exception:
-                    logger.exception("Failed to append text to timelineTextEdit")
-            elif getattr(self, 'aiTextEdit', None) is not None:
-                try:
-                    self.aiTextEdit.append(text)
-                except Exception:
-                    logger.exception("Failed to append text to aiTextEdit")
+
         except Exception:
             logger.exception("Failed to handle transcribed text")
 
-    def _flush_current_question_summary(self):
-        try:
-            # choose target summary widget: prefer timelineTextEdit, then aiTextEdit, then sttTextEdit
-            # force display into the main '智慧摘要' area (timelineTextEdit) if present
-            target = getattr(self, 'timelineTextEdit', None) or getattr(self, 'aiTextEdit', None) or getattr(self, 'sttTextEdit', None)
-            if target is None:
-                return
-            # pick topmost question index
-            # determine qid key for the topmost question
-            qkey = '__top'
-            try:
-                if getattr(self, 'tableWidget', None) is not None and self.tableWidget.rowCount() > 0:
-                    it = self.tableWidget.item(0, 0)
-                    if it is not None:
-                        qid = it.data(QtCore.Qt.UserRole)
-                        if qid is not None:
-                            qkey = f'q{qid}'
-            except Exception:
-                qkey = '__top'
-
-            txt = self._rec_question_acc.get(qkey, '')
-            if txt is None:
-                txt = ''
-            try:
-                # replace summary content with accumulated text
-                target.setPlainText(txt)
-            except Exception:
-                try:
-                    target.setText(txt)
-                except Exception:
-                    logger.exception("Failed to set text on target summary widget")
-        except Exception:
-            logger.exception("Failed to flush current question summary")
-
+    # 顯示這個問題相關的記錄文字
     def _show_question_content_by_widget(self, table: QtWidgets.QTableWidget, btn: QtWidgets.QPushButton):
         try:
             # find the row that contains this button
@@ -1550,6 +1843,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                         break
                 except Exception:
                     logger.exception("Failed to find row containing button")
+
             if row is None:
                 # fallback: try find by objectName
                 for r in range(table.rowCount()):
@@ -1617,6 +1911,7 @@ class CopilotFormUI(QtWidgets.QWidget):
         except Exception:
             logger.exception("Failed to start row resize timer")
 
+# 選擇應徵者的對話框
 def open_applicant_dialog(parent):
     dlg = ApplicantDialog(parent)
     th = FetchApiThread()
@@ -1649,33 +1944,27 @@ def open_applicant_dialog(parent):
     th.error.connect(on_error)
     th.start()
     if dlg.exec() == QtWidgets.QDialog.Accepted:
-        sel = getattr(dlg, 'selected_applicant_id', None)
-        if not sel:
+        applicant_id = getattr(dlg, 'selected_applicant_id', None)
+        if not applicant_id:
             return None
 
         # store selection on parent and print
         try:
-            try:
-                setattr(parent, 'selected_applicant_id', sel)
-            except Exception:
-                logger.exception("Failed to store selected applicant ID on parent")
-            print(f'選取 applicant_id: {sel}')
+            setattr(parent, 'selected_applicant_id', applicant_id)
         except Exception:
-            logger.exception("Failed to print selected applicant ID")
+            logger.exception("Failed to store selected applicant ID on parent")
+        
+        logger.info(f'選取 applicant_id: {applicant_id}')
+
+        # 把button enable起來
+        try:
+            enable_action_buttons(parent)
+        except Exception:
+            logger.exception('Failed to enable action buttons after applicant selection')
 
         # load applicant view if possible
         try:
-            import os
-            base = os.environ.get('HRMIS_API_URL')
-            if base and getattr(parent, 'webView', None) is not None:
-                url = base.rstrip('/') + f'/applicant_view/{sel}'
-                try:
-                    parent.webView.setUrl(QtCore.QUrl(url))
-                except Exception:
-                    try:
-                        parent.webView.setHtml(f'<html><body><a href="{url}">{url}</a></body></html>')
-                    except Exception:
-                        logger.exception("Failed to set HTML on webView with fallback link")
+            load_applicant_view(parent, applicant_id)
         except Exception:
             logger.exception("Failed to load applicant view URL")
 
@@ -1691,109 +1980,184 @@ def open_applicant_dialog(parent):
             resume_id = None
 
         if resume_id:
-            try:
-                import json, urllib.request, os
-                base = os.environ.get('HRMIS_API_URL')
-                qurl = base.rstrip('/') + f'/api/interview_questions?resume_id={resume_id}'
-                try:
-                    req = urllib.request.Request(qurl, headers={'Accept': 'application/json'})
-                    with urllib.request.urlopen(req, timeout=8) as resp:
-                        obj = json.loads(resp.read().decode('utf-8'))
-                except Exception:
-                    obj = None
-            except Exception:
-                obj = None
-
-            suggested = []
-            try:
-                if isinstance(obj, dict):
-                    suggested = obj.get('suggested_questions') or obj.get('suggestedQuestions') or []
-                    if not isinstance(suggested, list):
-                        suggested = []
-                elif isinstance(obj, list):
-                    suggested = obj
-            except Exception:
-                suggested = []
+            # fetch suggested questions via helper
+            suggested_question = fetch_suggested_questions(resume_id)
 
             try:
-                tw = getattr(parent, 'tableWidget', None)
-                if tw is not None:
-                    tw.setRowCount(0)
-                    for q in suggested:
-                        r2 = tw.rowCount()
-                        tw.insertRow(r2)
+                questionTable = getattr(parent, 'tableWidget', None)
+                if questionTable is not None:
+                    questionTable.setRowCount(0)
+
+                    # 根據API回傳的每個建議問題, 加入到問題列表中
+                    for question in suggested_question:
+                        rowIndex = questionTable.rowCount()
+                        questionTable.insertRow(rowIndex)  # 在索引為 rowIndex 的位置插入一個新空行。
+
+                        # 設定列高
                         # ensure row height is at least checkbox/delegate size so checkbox remains consistent
                         try:
-                            vh = tw.verticalHeader()
+                            vh = questionTable.verticalHeader()
                             delegate_size = None
                             try:
-                                delegate_size = getattr(self._checkbox_delegate, '_size', None)
+                                delegate_size = getattr(parent._checkbox_delegate, '_size', None)
                             except Exception:
                                 delegate_size = None
+
                             if delegate_size is None:
                                 delegate_size = 20
                             min_row_h = max(vh.defaultSectionSize(), delegate_size + 20)
+
                             try:
                                 vh.setDefaultSectionSize(min_row_h)
                             except Exception:
                                 pass
                             try:
-                                tw.setRowHeight(r2, min_row_h)
+                                questionTable.setRowHeight(rowIndex, min_row_h)
                             except Exception:
                                 pass
                         except Exception:
                             pass
+
+                        # 設定 QTableWidgetItem (勾選框)
                         i0 = QtWidgets.QTableWidgetItem()
                         try:
                             i0.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
                         except Exception:
                             pass
                         i0.setCheckState(QtCore.Qt.Unchecked)
+
+                        # 針對這個問題的資料處理
                         # assign stable qid to this new question row so accumulation follows it
                         try:
-                            qid = getattr(self, '_next_question_id', 1)
+                            qid = question.get('question_id', 1) if isinstance(question, dict) else 1
+                            # qid = getattr(parent, '_next_question_id', 1)
                             i0.setData(QtCore.Qt.UserRole, qid)
+                               
+                            # initialize parent question store for this suggested question
                             try:
-                                self._next_question_id = qid + 1
+                                if getattr(parent, '_question_store', None) is None:
+                                    parent._question_store = {}
+
+                                qkey = f'q{qid}'
+                                if qkey not in parent._question_store:
+                                    parent._question_store[qkey] = {'question_id': qid, 'mp3_list': [], 'mp3_text': [], 
+                                                                    'stt_text': [], 'ai_converted_result': '', 
+                                                                    'ai_summary': '', 'weight': 1, 'score': 0}
                             except Exception:
-                                self._next_question_id = qid + 1
+                                logger.exception("Failed to init question_store for suggested question")
                         except Exception:
                             logger.exception("Failed to assign question ID to suggested question row")
-                        tw.setItem(r2, 0, i0)
+
+                        questionTable.setItem(rowIndex, 0, i0)
+                        
                         try:
-                            idx0 = tw.model().index(r2, 0)
-                            tw.model().setData(idx0, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
+                            idx0 = questionTable.model().index(rowIndex, 0)  # 指向第 rowIndex 列、第 0 欄的「座標對象」
+                            questionTable.model().setData(idx0, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
                         except Exception:
                             logger.exception("Failed to set check state on suggested question row")
+
                         src = ''
                         ques = ''
-                        if isinstance(q, dict):
-                            src = q.get('source') or q.get('category') or ''
-                            ques = q.get('question') or q.get('text') or ''
+                        if isinstance(question, dict):
+                            src = question.get('source', '')
+                            ques = question.get('question', '')
                         else:
-                            ques = str(q)
-                        tw.setItem(r2, 1, QtWidgets.QTableWidgetItem(str(src)))
+                            ques = str(question)
+
+                        questionTable.setItem(rowIndex, 1, QtWidgets.QTableWidgetItem(str(src)))
+
+                        # 問題欄
                         it2 = QtWidgets.QTableWidgetItem(str(ques))
                         it2.setFlags(it2.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
-                        tw.setItem(r2, 2, it2)
+                        questionTable.setItem(rowIndex, 2, it2)
+
+                        # 內容欄
                         # add content button for suggested question row
                         try:
                             from functools import partial
                             b = QtWidgets.QPushButton('內容')
                             b.setFixedWidth(84)
-                            b.clicked.connect(partial(parent._show_question_content_by_widget, tw, b))
-                            tw.setCellWidget(r2, 3, b)
+                            b.clicked.connect(partial(parent._show_question_content_by_widget, questionTable, b))
+                            questionTable.setCellWidget(rowIndex, 3, b)
                         except Exception:
                             logger.exception("Failed to add content button for suggested question row")
                     try:
-                        tw.resizeRowsToContents()
+                        questionTable.resizeRowsToContents()
                     except Exception:
                         logger.exception("Failed to resize rows to contents")
             except Exception:
                 logger.exception("Failed to populate suggested questions table")
 
-        return sel
+        return applicant_id
     return None
+
+
+def enable_action_buttons(parent):
+    """Enable common action buttons on the provided parent widget if they exist."""
+    try:
+        for name in ('passBtn', 'rejectBtn', 'recBtn', 'generateBtn', 'flushBtn', 'viewStoreBtn'):
+            w = getattr(parent, name, None)
+            if w is not None:
+                try:
+                    w.setEnabled(True)
+                except Exception:
+                    logger.exception(f'enable_action_buttons: failed to enable {name}')
+    except Exception:
+        logger.exception('enable_action_buttons: unexpected error')
+
+
+def load_applicant_view(parent, sel):
+    """Load applicant view URL into parent's `webView` with a simple HTML fallback."""
+    try:
+        base = os.environ.get('HRMIS_API_URL')
+        if base and getattr(parent, 'webView', None) is not None:
+            url = base.rstrip('/') + f'/applicant_view/{sel}'
+            try:
+                parent.webView.setUrl(QtCore.QUrl(url))
+            except Exception:
+                try:
+                    parent.webView.setHtml(f'<html><body><a href="{url}">{url}</a></body></html>')
+                except Exception:
+                    logger.exception("Failed to set HTML on webView with fallback link")
+    except Exception:
+        logger.exception('load_applicant_view: unexpected error')
+
+
+def fetch_suggested_questions(resume_id):
+    """Fetch suggested interview questions for given resume_id from HRMIS API.
+
+    Returns a list of suggested question objects (may be empty on error).
+    """
+    obj = None
+    try:
+        import json, urllib.request, os
+        base = os.environ.get('HRMIS_API_URL')
+        if not base:
+            return []
+        qurl = base.rstrip('/') + f'/api/interview_questions?resume_id={resume_id}'
+        try:
+            req = urllib.request.Request(qurl, headers={'Accept': 'application/json'})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                obj = json.loads(resp.read().decode('utf-8'))
+        except Exception:
+            obj = None
+    except Exception:
+        obj = None
+
+    # normalize to a list of suggested questions
+    try:
+        if isinstance(obj, dict):
+            suggested = obj.get('suggested_questions') or obj.get('suggestedQuestions') or []
+            if not isinstance(suggested, list):
+                suggested = []
+        elif isinstance(obj, list):
+            suggested = obj
+        else:
+            suggested = []
+    except Exception:
+        suggested = []
+
+    return suggested
 
 
 if __name__ == '__main__':
@@ -1835,7 +2199,7 @@ if __name__ == '__main__':
     try:
         from dotenv import load_dotenv
         load_dotenv()
-        from azure_stt import AzureConversationTranscriber, LanguageCode
+        from AzureConversationTranscriber import AzureConversationTranscriber, LanguageCode
 
         key = os.environ.get('AZURE_SPEECH_KEY')
         region = os.environ.get('AZURE_REGION')
