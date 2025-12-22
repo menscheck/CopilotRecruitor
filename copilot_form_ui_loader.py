@@ -837,40 +837,11 @@ class CopilotFormUI(QtWidgets.QWidget):
             header.resizeSection(0, 60)
             header.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
             
-            # ensure we have a "內容" column as the last column (index 3)
-            try:
-                cur_cols = self.tableWidget.columnCount()
-            except Exception:
-                cur_cols = 0
-
-            try:
-                if cur_cols < 4:
-                    # collect existing header labels and append '內容'
-                    labels = []
-                    for i in range(cur_cols):
-                        hi = self.tableWidget.horizontalHeaderItem(i)
-                        labels.append(hi.text() if hi is not None else '')
-                    labels.append('內容')
-                    self.tableWidget.setColumnCount(len(labels))
-                    self.tableWidget.setHorizontalHeaderLabels(labels)
-                    cur_cols = len(labels)
-            except Exception:
-                logger.exception("tableWidget: ensure 內容 column failed")
-
-            # column 2 = 題目 stretch, column 3 = 內容 fixed small button column
+            # ensure the題目 column stretches to fill remaining space
             try:
                 header.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
             except Exception:
                 logger.exception("tableWidget: setSectionResizeMode stretch failed")
-
-            try:
-                header.setSectionResizeMode(3, QtWidgets.QHeaderView.Fixed)
-                header.resizeSection(3, 100)
-                self.tableWidget.setColumnWidth(3, 100)
-                # ensure only the '題目' column stretches; do NOT stretch the last column
-                header.setStretchLastSection(False)                
-            except Exception:
-                logger.exception("tableWidget: setSectionResizeMode fixed failed")
 
             # make table header labels more prominent
             try:
@@ -1188,11 +1159,11 @@ class CopilotFormUI(QtWidgets.QWidget):
                     # create pickedTable
                     self.pickedTable = QtWidgets.QTableWidget()
                     self.pickedTable.setObjectName('pickedTable')
-                    # match number of columns to the top table (including 新增的「內容」欄)
+                    # match number of columns to the top table (no extra content column)
                     try:
-                        ncols = self.tableWidget.columnCount() if getattr(self, 'tableWidget', None) is not None else 4
+                        ncols = self.tableWidget.columnCount() if getattr(self, 'tableWidget', None) is not None else 3
                     except Exception:
-                        ncols = 4
+                        ncols = 3
                     self.pickedTable.setColumnCount(ncols)
                     try:
                         headers = [self.tableWidget.horizontalHeaderItem(i).text() if self.tableWidget.horizontalHeaderItem(i) is not None else '' for i in range(ncols)]
@@ -1213,15 +1184,6 @@ class CopilotFormUI(QtWidgets.QWidget):
                         ph.resizeSection(0, getattr(self._checkbox_delegate, '_size', 20) + 24)
                         ph.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
                         ph.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
-                        try:
-                            ph.setSectionResizeMode(3, QtWidgets.QHeaderView.Fixed)
-                            ph.resizeSection(3, 100)
-                            try:
-                                self.pickedTable.setColumnWidth(3, 100)
-                            except Exception:
-                                logger.exception("pickedTable: setting column width failed")
-                        except Exception:
-                            logger.exception("pickedTable: setting section resize mode for column 3 failed")
                         try:
                             # match header font and background to the top table
                             phf = ph.font()
@@ -1257,24 +1219,30 @@ class CopilotFormUI(QtWidgets.QWidget):
             try:
                 def _on_top_item_changed(item):
                     try:
+                        # 「過濾掉不感興趣的事件」**，確保只有當使用者「勾選了第一欄的 Checkbox」時，程式才會繼續執行後續邏輯。
                         if item is None or not getattr(self, 'tableWidget', None):
                             return
-                        if item.column() != 0:
+                        if item.column() != 0:  # 只關心「第 0 欄」（最左邊那欄）的變化
                             return
-                        if item.checkState() != QtCore.Qt.Checked:
+                        if item.checkState() != QtCore.Qt.Checked: # 當狀態變為 Checked（已勾選）時，程式才會通過這一關，進入後面的核心業務邏輯。
                             return
+
+                        # log checkbox selection for debugging/analytics
+                        # try:
+                        #     r = item.row()
+                        #     ti = self.tableWidget.item(r, 2) if getattr(self, 'tableWidget', None) is not None else None
+                        #     qtxt = ti.text() if ti is not None else ''
+                        #     logger.info(f'Table checkbox checked - row={r}, question="{qtxt}"')
+                        # except Exception:
+                        #     logger.exception('Failed to log table checkbox selection')
 
                         # capture row data
                         row = item.row()
                         # preserve original index (if present) so we can restore ordering later
-                        try:
-                            orig_index = item.data(QtCore.Qt.UserRole)
-                            if orig_index is None:
-                                orig_index = row
-                        except Exception:
-                            orig_index = row
-                        typ_item = self.tableWidget.item(row, 1)
-                        q_item = self.tableWidget.item(row, 2)
+                        question_id = item.data(QtCore.Qt.UserRole)  # 開發者自定義用途, 原本存question_id
+
+                        typ_item = self.tableWidget.item(row, 1)    # 第二欄：通常是「題目類型」（如：追問）
+                        q_item = self.tableWidget.item(row, 2)      # 第三欄：題目本文
                         typ_text = typ_item.text() if typ_item is not None else ''
                         q_text = q_item.text() if q_item is not None else ''
 
@@ -1284,7 +1252,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                             self.tableWidget.model().setData(idx0, QtCore.Qt.Checked, QtCore.Qt.CheckStateRole)
                             self.tableWidget.viewport().update()
                         except Exception:
-                            pass
+                            logger.exception("tableWidget: forcing model update for checked state failed")
 
                         # delay actual row removal/move slightly so the painted checkmark is visible
                         def _do_move():
@@ -1311,52 +1279,41 @@ class CopilotFormUI(QtWidgets.QWidget):
                                         if not dsize:
                                             dsize = 20
                                         minh = max(vh2.defaultSectionSize(), dsize + 20)
-                                        try:
-                                            vh2.setDefaultSectionSize(minh)
-                                        except Exception:
-                                            pass
-                                        try:
-                                            self.pickedTable.setRowHeight(r2, minh)
-                                        except Exception:
-                                            pass
+                                        vh2.setDefaultSectionSize(minh)
+                                        self.pickedTable.setRowHeight(r2, minh)
+
                                     except Exception:
-                                        pass
+                                        logger.exception("pickedTable: setting row height failed")
+
                                     # first column: checkbox (checked) so user can uncheck to move back
                                     i0 = QtWidgets.QTableWidgetItem()
                                     try:
                                         i0.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
                                     except Exception:
-                                        pass
+                                        logger.exception("pickedTable: setting item flags failed")
+                                      
                                     # bottom table should show unchecked initially
                                     i0.setCheckState(QtCore.Qt.Unchecked)
                                     # store original index so we can reinsert in the same order
-                                    try:
-                                        i0.setData(QtCore.Qt.UserRole, orig_index)
-                                    except Exception:
-                                        pass
+                                    i0.setData(QtCore.Qt.UserRole, question_id)
                                     self.pickedTable.setItem(r2, 0, i0)
+
                                     try:
                                         idx_p = self.pickedTable.model().index(r2, 0)
                                         self.pickedTable.model().setData(idx_p, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
                                         self.pickedTable.viewport().update()
                                     except Exception:
                                         pass
+
+                                    # second and third columns: type and question text
                                     item1_p = QtWidgets.QTableWidgetItem(typ_text)
                                     item1_p.setFlags(item1_p.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
                                     self.pickedTable.setItem(r2, 1, item1_p)
                                     it2 = QtWidgets.QTableWidgetItem(q_text)
                                     it2.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
                                     self.pickedTable.setItem(r2, 2, it2)
-                                    # add content button for picked row (col 3)
-                                    try:
-                                        from functools import partial
-                                        btn_p = QtWidgets.QPushButton('內容')
-                                        btn_p.setObjectName(f'contentBtn_picked_{r2}')
-                                        btn_p.setFixedWidth(84)
-                                        btn_p.clicked.connect(partial(self._show_question_content_by_widget, self.pickedTable, btn_p))
-                                        self.pickedTable.setCellWidget(r2, 3, btn_p)
-                                    except Exception:
-                                        pass
+
+                                    # no content button for picked rows (column removed)
                                     try:
                                         self.pickedTable.resizeRowsToContents()
                                     except Exception:
@@ -1366,11 +1323,12 @@ class CopilotFormUI(QtWidgets.QWidget):
 
                         QtCore.QTimer.singleShot(80, _do_move)
                     except Exception:
-                        pass
+                        logger.exception("_on_top_item_changed failed")
 
                 self.tableWidget.itemChanged.connect(_on_top_item_changed)
             except Exception:
                 logger.exception("tableWidget: itemChanged signal connection failed")
+
 
             # if pickedTable exists, set delegate for its checkbox column and handle uncheck -> move back
             if getattr(self, 'pickedTable', None) is not None:
@@ -1429,14 +1387,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                     self.tableWidget.setItem(insert_at, 2, it_top)
                     # add content button on restored top-row (col 3)
 
-                    try:
-                        from functools import partial
-                        btn_top = QtWidgets.QPushButton('內容')
-                        btn_top.setFixedWidth(84)
-                        btn_top.clicked.connect(partial(self._show_question_content_by_widget, self.tableWidget, btn_top))
-                        self.tableWidget.setCellWidget(insert_at, 3, btn_top)
-                    except Exception:
-                        logger.exception(f"restoring content button for row {insert_at} failed")
+                    # content button removed; no cell widget to restore
 
                     try:
                         idx_top = self.tableWidget.model().index(insert_at, 0)
@@ -1832,66 +1783,66 @@ class CopilotFormUI(QtWidgets.QWidget):
             logger.exception("Failed to handle transcribed text")
 
     # 顯示這個問題相關的記錄文字
-    def _show_question_content_by_widget(self, table: QtWidgets.QTableWidget, btn: QtWidgets.QPushButton):
-        try:
-            # find the row that contains this button
-            row = None
-            for r in range(table.rowCount()):
-                try:
-                    if table.cellWidget(r, 3) is btn:
-                        row = r
-                        break
-                except Exception:
-                    logger.exception("Failed to find row containing button")
+    # def _show_question_content_by_widget(self, table: QtWidgets.QTableWidget, btn: QtWidgets.QPushButton):
+    #     try:
+    #         # find the row that contains this button
+    #         row = None
+    #         for r in range(table.rowCount()):
+    #             try:
+    #                 if table.cellWidget(r, 3) is btn:
+    #                     row = r
+    #                     break
+    #             except Exception:
+    #                 logger.exception("Failed to find row containing button")
 
-            if row is None:
-                # fallback: try find by objectName
-                for r in range(table.rowCount()):
-                    try:
-                        w = table.cellWidget(r, 3)
-                        if w is btn:
-                            row = r
-                            break
-                    except Exception:
-                        logger.exception("Failed to find row containing button")
+    #         if row is None:
+    #             # fallback: try find by objectName
+    #             for r in range(table.rowCount()):
+    #                 try:
+    #                     w = table.cellWidget(r, 3)
+    #                     if w is btn:
+    #                         row = r
+    #                         break
+    #                 except Exception:
+    #                     logger.exception("Failed to find row containing button")
 
-            qid = None
-            try:
-                it = table.item(row, 0) if row is not None else None
-                if it is not None:
-                    qid = it.data(QtCore.Qt.UserRole)
-            except Exception:
-                qid = None
-            if qid is None:
-                qkey = '__top'
-            else:
-                qkey = f'q{qid}'
-            txt = self._rec_question_acc.get(qkey, '') or ''
+    #         qid = None
+    #         try:
+    #             it = table.item(row, 0) if row is not None else None
+    #             if it is not None:
+    #                 qid = it.data(QtCore.Qt.UserRole)
+    #         except Exception:
+    #             qid = None
+    #         if qid is None:
+    #             qkey = '__top'
+    #         else:
+    #             qkey = f'q{qid}'
+    #         txt = self._rec_question_acc.get(qkey, '') or ''
 
-            # show in a dialog with a read-only text edit
-            dlg = QtWidgets.QDialog(self)
-            dlg.setWindowTitle('問題內容')
-            dlg.resize(640, 420)
-            lo = QtWidgets.QVBoxLayout(dlg)
-            te = QtWidgets.QTextEdit(dlg)
-            te.setReadOnly(True)
-            try:
-                te.setPlainText(txt)
-            except Exception:
-                te.setText(txt)
-            lo.addWidget(te)
-            btns = QtWidgets.QHBoxLayout()
-            btns.addStretch(1)
-            ok = QtWidgets.QPushButton('關閉', dlg)
-            ok.clicked.connect(dlg.accept)
-            btns.addWidget(ok)
-            lo.addLayout(btns)
-            dlg.exec()
-        except Exception:
-            try:
-                QtWidgets.QMessageBox.information(self, '內容', self._rec_question_acc.get('__top', '') or '')
-            except Exception:
-                logger.exception("Failed to show information message box for question content")
+    #         # show in a dialog with a read-only text edit
+    #         dlg = QtWidgets.QDialog(self)
+    #         dlg.setWindowTitle('問題內容')
+    #         dlg.resize(640, 420)
+    #         lo = QtWidgets.QVBoxLayout(dlg)
+    #         te = QtWidgets.QTextEdit(dlg)
+    #         te.setReadOnly(True)
+    #         try:
+    #             te.setPlainText(txt)
+    #         except Exception:
+    #             te.setText(txt)
+    #         lo.addWidget(te)
+    #         btns = QtWidgets.QHBoxLayout()
+    #         btns.addStretch(1)
+    #         ok = QtWidgets.QPushButton('關閉', dlg)
+    #         ok.clicked.connect(dlg.accept)
+    #         btns.addWidget(ok)
+    #         lo.addLayout(btns)
+    #         dlg.exec()
+    #     except Exception:
+    #         try:
+    #             QtWidgets.QMessageBox.information(self, '內容', self._rec_question_acc.get('__top', '') or '')
+    #         except Exception:
+    #             logger.exception("Failed to show information message box for question content")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2029,18 +1980,18 @@ def open_applicant_dialog(parent):
                         # 針對這個問題的資料處理
                         # assign stable qid to this new question row so accumulation follows it
                         try:
-                            qid = question.get('question_id', 1) if isinstance(question, dict) else 1
+                            question_id = question.get('question_id', 1) if isinstance(question, dict) else 1
                             # qid = getattr(parent, '_next_question_id', 1)
-                            i0.setData(QtCore.Qt.UserRole, qid)
+                            i0.setData(QtCore.Qt.UserRole, question_id)
                                
                             # initialize parent question store for this suggested question
                             try:
                                 if getattr(parent, '_question_store', None) is None:
                                     parent._question_store = {}
 
-                                qkey = f'q{qid}'
+                                qkey = f'q{question_id}'
                                 if qkey not in parent._question_store:
-                                    parent._question_store[qkey] = {'question_id': qid, 'mp3_list': [], 'mp3_text': [], 
+                                    parent._question_store[qkey] = {'question_id': question_id, 'mp3_list': [], 'mp3_text': [], 
                                                                     'stt_text': [], 'ai_converted_result': '', 
                                                                     'ai_summary': '', 'weight': 1, 'score': 0}
                             except Exception:
@@ -2071,16 +2022,7 @@ def open_applicant_dialog(parent):
                         it2.setFlags(it2.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
                         questionTable.setItem(rowIndex, 2, it2)
 
-                        # 內容欄
-                        # add content button for suggested question row
-                        try:
-                            from functools import partial
-                            b = QtWidgets.QPushButton('內容')
-                            b.setFixedWidth(84)
-                            b.clicked.connect(partial(parent._show_question_content_by_widget, questionTable, b))
-                            questionTable.setCellWidget(rowIndex, 3, b)
-                        except Exception:
-                            logger.exception("Failed to add content button for suggested question row")
+                        # 內容欄 removed — no content button per row
                     try:
                         questionTable.resizeRowsToContents()
                     except Exception:
