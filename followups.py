@@ -2,11 +2,9 @@ from __future__ import annotations
 
 from typing import List, Optional, Callable, Tuple
 import re
-from llm_client import get_genai_client
 from schemas import Utterance, FollowUpQuestion, FollowUpDiagnosis
 import json
 import os
-from google.genai.types import GenerateContentConfig
 from llm_client import call_llm_return_json
 from dotenv import load_dotenv
 import logging
