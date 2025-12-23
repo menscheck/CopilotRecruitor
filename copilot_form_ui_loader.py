@@ -120,12 +120,96 @@ class CopilotFormUI(QtWidgets.QWidget):
                 self.scoreUpdated.emit()
             except Exception:
                 logger.exception('Failed to emit scoreUpdated signal')
+    
+            self.call_api_to_update_question(question_key)
 
             return response
 
         except Exception:
             logger.exception("_score failed")
             return None
+
+    def call_api_to_update_question(self, question_key: str) -> bool:
+        """Send question update to HRMIS API using data from `self._question_store[question_key]`.
+
+        Payload format:
+        {
+            "applicant_id": 4,
+            "question_id": 1,
+            "transcript": "...",
+            "summary": "...",
+            "score": 20.0
+        }
+
+        Returns True if HTTP POST succeeded (2xx), False otherwise.
+        """
+        try:
+            logger.info(f"call_api_to_update_question called for question_key: {question_key}")
+            
+            hrmis_base = os.environ.get('HRMIS_API_URL')
+            if not hrmis_base:
+                logger.error('HRMIS_API_URL not set; cannot call update_question')
+                return False
+
+            if question_key not in self._question_store:
+                logger.error(f'call_api_to_update_question: unknown question_key {question_key}')
+                return False
+
+            # collect data under lock to avoid races
+            with self._question_store_lock:
+                qobj = dict(self._question_store.get(question_key, {}))
+
+            applicant_id = getattr(self, 'selected_applicant_id', None)
+            if applicant_id is None:
+                logger.error('call_api_to_update_question: no applicant_id available')
+                return False
+
+            question_id = qobj.get('question_id') or qobj.get('question_id', None)
+
+            # transcript: prefer ai_converted_result, otherwise join stt_text and mp3_text
+            transcript = qobj.get('ai_converted_result') or ''
+            if not transcript:
+                parts = []
+                try:
+                    parts.extend(qobj.get('stt_text', []) or [])
+                    parts.extend(qobj.get('mp3_text', []) or [])
+                except Exception:
+                    logger.exception('call_api_to_update_question: failed collecting transcript parts')
+                transcript = ' '.join([p for p in parts if p])
+
+            summary = qobj.get('ai_summary') or ''
+            score = qobj.get('score', 0.0) or 0.0
+
+            payload = {
+                'applicant_id': int(applicant_id),
+                'question_id': int(question_id) if question_id is not None else None,
+                'transcript': transcript,
+                'summary': summary,
+                'score': float(score)
+            }
+
+            # sanity: question_id must be present
+            if payload['question_id'] is None:
+                logger.error('call_api_to_update_question: question_id missing; aborting')
+                return False
+
+            url = hrmis_base.rstrip('/') + '/api/interview_questions/update_question'
+
+            # Use requests (assumed available from pyproject.toml)
+            import requests
+            try:
+                resp = requests.post(url, json=payload, timeout=8)
+                status = getattr(resp, 'status_code', None)
+                body = getattr(resp, 'text', '')
+                logger.info(f'call_api_to_update_question: requests POST {url} -> status {status}, body: {body}')
+                return 200 <= int(status) < 300
+            except Exception:
+                logger.exception('call_api_to_update_question: requests POST failed')
+                return False
+
+        except Exception:
+            logger.exception('call_api_to_update_question: unexpected error')
+            return False
 
     # Recompute aggregated weighted score based on rows present in pickedTable
     def _recompute_and_update_score(self):
@@ -232,6 +316,7 @@ class CopilotFormUI(QtWidgets.QWidget):
         self.passBtn = self.findChild(QtWidgets.QPushButton, 'passBtn')
         self.rejectBtn = self.findChild(QtWidgets.QPushButton, 'rejectBtn')
         self.recBtn = self.findChild(QtWidgets.QPushButton, 'recBtn')
+        self.selectApplicantBtn = self.findChild(QtWidgets.QPushButton, 'selectApplicantBtn')
         self.generateBtn = self.findChild(QtWidgets.QPushButton, 'generateBtn')
         self.tableWidget = self.findChild(QtWidgets.QTableWidget, 'tableWidget')
 
@@ -751,14 +836,14 @@ class CopilotFormUI(QtWidgets.QWidget):
             if control_frame is not None and control_frame.layout() is not None:
                 ctl_layout = control_frame.layout()
                 # ensure pass/reject stay in the controlFrame; only add selectApplicantBtn here
-                try:
-                    self.selectApplicantBtn = QtWidgets.QPushButton('選擇應徵者', control_frame)
-                    self.selectApplicantBtn.setObjectName('selectApplicantBtn')
-                    sbf = self.selectApplicantBtn.font(); sbf.setPointSize(12); self.selectApplicantBtn.setFont(sbf)
-                    ctl_layout.addWidget(self.selectApplicantBtn)
-                except Exception:
-                    logger.exception("selectApplicantBtn creation failed in controlFrame")
-                    self.selectApplicantBtn = None
+                # try:
+                #     self.selectApplicantBtn = QtWidgets.QPushButton('選擇應徵者', control_frame)
+                #     self.selectApplicantBtn.setObjectName('selectApplicantBtn')
+                #     sbf = self.selectApplicantBtn.font(); sbf.setPointSize(12); self.selectApplicantBtn.setFont(sbf)
+                #     ctl_layout.addWidget(self.selectApplicantBtn)
+                # except Exception:
+                #     logger.exception("selectApplicantBtn creation failed in controlFrame")
+                #     self.selectApplicantBtn = None
                 # keep a reference for later
                 self._pass_reject_panel = control_frame
         except Exception:
