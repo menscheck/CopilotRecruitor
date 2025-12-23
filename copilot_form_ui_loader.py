@@ -16,8 +16,10 @@ from followups import generate_followups_for_latest_qa
 UI_PATH = os.path.join(os.path.dirname(__file__), 'copilot_form.ui')
 
 class CopilotFormUI(QtWidgets.QWidget):
-    flushDoneSignal = QtCore.Signal(bool, str)
+    flushDoneSignal = QtCore.Signal(bool, str, str)
     followupsReady = QtCore.Signal(object)
+    # emitted when a question's score is updated; listeners should recompute aggregate
+    scoreUpdated = QtCore.Signal()
 
     def _create_question_store_object(self, question_key: str):
         if question_key not in self._question_store:
@@ -26,7 +28,7 @@ class CopilotFormUI(QtWidgets.QWidget):
     # 把 mp3記錄到store, 另外呼叫LLM轉錄音檔並更新摘要
     def _add_mp3_into_store(self, question_key: str, mp3_path: str):
         try:
-            self._create_question_store_object(question_key)
+            # self._create_question_store_object(question_key)
        
             # append mp3 path if not already present
             if mp3_path not in self._question_store[question_key]['mp3_list']:
@@ -93,10 +95,89 @@ class CopilotFormUI(QtWidgets.QWidget):
         except Exception:
             logger.exception("_add_mp3_into_list failed")
 
-    # 處理 flush 完成事件
-    def _flush_done_handler(self, ok: bool, mp3_path: str = None):
+    # 使用 LLM 評分特定問題
+    def _score_question(self, question_key: str):
         try:
-            logger.info(f"INFO: _flush_done_handler invoked - ok={ok}, mp3_path={mp3_path}")
+            logger.info(f"_score_question called for question_key: {question_key}")
+
+            from scoring import score_interview_answers
+
+            question = self._question_store[question_key].get('question', '')
+            conversation_history = self._question_store[question_key].get('ai_converted_result', '')
+            weight = self._question_store[question_key].get('weight', 1.0)
+
+            response = score_interview_answers(
+                conversation=conversation_history,
+                questions=question)
+
+            print(f'Scoring Result for {question_key}: {response.final_pct} / {response.max_points}')
+            print(f'summary: {response.one_line_summary}')
+
+            self._question_store[question_key]['score'] = response.final_pct
+            logger.info(f"_score_question: score for {question_key} updated to {response.final_pct}")
+            # notify listeners to recompute aggregate score and update UI
+            try:
+                self.scoreUpdated.emit()
+            except Exception:
+                logger.exception('Failed to emit scoreUpdated signal')
+
+            return response
+
+        except Exception:
+            logger.exception("_score failed")
+            return None
+
+    # Recompute aggregated weighted score based on rows present in pickedTable
+    def _recompute_and_update_score(self):
+        logger.info("_recompute_and_update_score called")
+        try:
+            total_weight = 0.0
+            weighted_sum = 0.0
+
+            if getattr(self, 'pickedTable', None) is None:
+                avg = 0.0
+            else:
+                for r in range(self.pickedTable.rowCount()):
+                    try:
+                        itm = self.pickedTable.item(r, 0)
+                        qid = itm.data(QtCore.Qt.UserRole) if itm is not None else None
+                        if qid is None:
+                            continue
+                        qkey = f'q{qid}' if not str(qid).startswith('q') else str(qid)
+                        if qkey not in self._question_store:
+                            continue
+                        score = self._question_store[qkey].get('score', None)
+                        weight = self._question_store[qkey].get('weight', 1.0) or 1.0
+                        if score is None:
+                            continue
+                        try:
+                            s = float(score)
+                            w = float(weight)
+                            weighted_sum += s * w
+                            total_weight += w
+                        except Exception:
+                            logger.exception(f"Invalid score/weight for {qkey}: score={score}, weight={weight}")
+                    except Exception:
+                        logger.exception('Error reading pickedTable row for scoring')
+
+                avg = (weighted_sum / total_weight) if total_weight > 0 else 0.0
+
+            # update UI label if present
+            try:
+                if getattr(self, 'scoreValueLabel', None) is not None:
+                    # display as integer percent
+                    self.scoreValueLabel.setText(f"{avg:.0f}")
+                    logger.info(f"_recompute_and_update_score: updated scoreValueLabel to {avg:.0f}")
+            except Exception:
+                logger.exception('Failed to update scoreValueLabel')
+
+        except Exception:
+            logger.exception('_recompute_and_update_score failed')
+
+    # 處理 flush 完成事件
+    def _flush_done_handler(self, ok: bool, mp3_path: str = None, question_id: str = None):
+        try:
+            logger.info(f"INFO: _flush_done_handler invoked - ok={ok}, mp3_path={mp3_path}, question_id={question_id}")
 
             # early return, flushBtn存在時才處理
             # if there is no flush button, nothing to update
@@ -110,8 +191,11 @@ class CopilotFormUI(QtWidgets.QWidget):
                 if mp3_path:
                     logger.info(f'_flush_done_handler 已產生: {mp3_path}')
 
-                    qkey = self._get_top_question_key()
-                    self._add_mp3_into_store(qkey, mp3_path)
+                    qkey = f'q{question_id}'
+                    # self._add_mp3_into_store(qkey, mp3_path)
+
+                    # 進行評分
+                    self._score_question(qkey)
             else:
                 self.flushBtn.setText('失敗')
                 logger.error('未能確認輸出檔案，請檢查 console 與 mp3/ 目錄')
@@ -177,6 +261,17 @@ class CopilotFormUI(QtWidgets.QWidget):
         #self.aiTextEdit = self.findChild(QtWidgets.QTextEdit, 'aiTextEdit')
         self.timelineTextEdit = self.findChild(QtWidgets.QTextEdit, 'timelineTextEdit')
         self.extTextEdit = self.findChild(QtWidgets.QTextEdit, 'extTextEdit')
+
+        try:
+            f = self.timelineTextEdit.font()
+            f.setPointSize(12)
+            self.timelineTextEdit.setFont(f)
+
+            f = self.extTextEdit.font()
+            f.setPointSize(12)
+            self.extTextEdit.setFont(f)
+        except Exception:
+            logger.exception("sttTextEdit: setting font failed")
 
 
         # Create tab widget: first tab = 智慧摘要 (original group boxes), second tab = 即時對話內容 (STT output)
@@ -251,7 +346,11 @@ class CopilotFormUI(QtWidgets.QWidget):
 
 
                         # connect click handler
-                        def _on_flush_clicked():
+                        # 按下 輸出 (flush)會呼叫
+                        # 勾選上面問題時也會呼叫
+                        def flush_current_sound():
+                            logger.info("flush_current_sound called")
+
                             try:
 
                                 # azure_stt.flush_current_recording_segment
@@ -268,10 +367,10 @@ class CopilotFormUI(QtWidgets.QWidget):
                                 self.flushBtn.setText('輸出中...')
 
                                 # 啟動一個執行緒來執行 _save_mp3_worker, 讓UI不會卡住
-                                def _save_mp3_worker():
+                                def _save_mp3_worker_when_flush(top_question_id=None):
                                     start_ts = time.time()
                                     start_ts_str = datetime.fromtimestamp(start_ts).strftime('%Y-%m-%d %H:%M:%S')
-                                    logger.debug(f"_save_mp3_worker started at {start_ts_str}")
+                                    logger.info(f"_save_mp3_worker_when_flush started at {start_ts_str}")
                                     ok = False
                                     mp3_path = None
                                     res = None
@@ -334,21 +433,41 @@ class CopilotFormUI(QtWidgets.QWidget):
                                         try:
                                             # if we found a file, consider it success even if ok==False
                                             if not ok and mp3_path:
-                                                ok = True                                            
+                                                ok = True
 
-                                            # attempt to emit signal (best-effort), then ALWAYS schedule class handler
-                                            self.flushDoneSignal.emit(ok, mp3_path)
+                                            # attempt to emit signal (best-effort), include question id
+                                            qid_str = str(top_question_id) if top_question_id is not None else None
+                                            self.flushDoneSignal.emit(ok, mp3_path, qid_str)
                                         except Exception:
                                             logger.exception("flush worker: unexpected error in finally block")
 
-                                # start background thread to save mp3
-                                t = threading.Thread(target=_save_mp3_worker, daemon=True)
+                                # determine current top question id (if any) and pass to worker
+                                top_qid = None
+                                try:
+                                    if getattr(self, 'tableWidget', None) is not None and self.tableWidget.rowCount() > 0:
+                                        it_top = self.tableWidget.item(0, 0)
+                                        if it_top is not None:
+                                            top_qid = it_top.data(QtCore.Qt.UserRole)
+                                except Exception:
+                                    top_qid = None
+
+                                # mark flush intent so mp3 callback uses this question id (short-lived)
+                                try:
+                                    self._flush_intended_question_id = top_qid
+                                    self._flush_intended_ts = time.time()
+                                except Exception:
+                                    logger.exception('Failed to set _flush_intended markers')
+
+
+                                logger.info(f'starting _save_mp3_worker_when_flush with top_qid={top_qid}')
+                                # start background thread to save mp3 with top_qid as argument
+                                t = threading.Thread(target=_save_mp3_worker_when_flush, args=(top_qid,), daemon=True)
                                 t.start()
 
                             except Exception as e:
                                 logger.exception("flush click error: %s", e)
 
-                        self.flushBtn.clicked.connect(_on_flush_clicked)
+                        self.flushBtn.clicked.connect(flush_current_sound)
 
                         # add a button to view the current question_store contents
                         try:
@@ -410,8 +529,9 @@ class CopilotFormUI(QtWidgets.QWidget):
                 self.aiDialogTextEdit.setObjectName('aiDialogTextEdit')
                 try:
                     f3 = self.aiDialogTextEdit.font()
-                    f3.setPointSize(16)
+                    f3.setPointSize(12)
                     self.aiDialogTextEdit.setFont(f3)
+
                 except Exception:
                     logger.exception("aiDialogTextEdit: setting font failed")
                 self.aiDialogTabLayout.addWidget(self.aiDialogTextEdit)
@@ -448,6 +568,12 @@ class CopilotFormUI(QtWidgets.QWidget):
             logger.exception("rightTabs: setup failed")
 
 
+        # also connect the scoreUpdated signal to trigger recompute
+        try:
+            self.scoreUpdated.connect(self._recompute_and_update_score)
+        except Exception:
+            logger.exception('scoreUpdated connect failed')
+
         # transcription worker state (set `self.azure_transcriber` externally)
         self._transcribe_thread = None
         self._transcribe_worker = None
@@ -460,7 +586,10 @@ class CopilotFormUI(QtWidgets.QWidget):
         # lock to protect concurrent access to _question_store from background threads
         self._question_store_lock = threading.Lock()
         self._summary_timer = None
-
+        # flush intent markers: populated when a flush is initiated so mp3 callbacks
+        # can associate the resulting file with the intended question.
+        self._flush_intended_question_id = None
+        self._flush_intended_ts = 0
 
 
         # register callback for background recorder mp3 events
@@ -515,7 +644,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 logger.info(f"Also stored _azure_recorder_mp3_user_callback and notifier in copilot_form_ui_loader globals")
             except Exception:
                 # fallback: register in this module's globals (older approach)
-                globals()['_azure_recorder_mp3_user_callback'] = (lambda p: QtCore.QTimer.singleShot(0, lambda: self._record_mp3_path(p)))
+                # globals()['_azure_recorder_mp3_user_callback'] = (lambda p: QtCore.QTimer.singleShot(0, lambda: self._record_mp3_path(p)))
                 logger.info(f"Registered _azure_recorder_mp3_user_callback in copilot_form_ui_loader globals: {repr(globals().get('_azure_recorder_mp3_user_callback'))}")
 
 
@@ -539,6 +668,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                         f.setPointSize(24)
                 except Exception:
                     f.setPointSize(24)
+
                 self.scoreValueLabel.setFont(f)
                 # color moved to styles.qss (QLabel#scoreValueLabel)
         except Exception:
@@ -928,6 +1058,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                     except Exception:
                         out_text = str(payload)
                         results = None
+
                     try:
                         if getattr(self, 'extTextEdit', None) is not None:
                             self.extTextEdit.setPlainText(out_text)
@@ -939,11 +1070,13 @@ class CopilotFormUI(QtWidgets.QWidget):
                             self.timelineTextEdit.append(status_line)
                     except Exception:
                         logger.exception('Failed to append status to timelineTextEdit (signal)')
+                    
                     try:
                         self.generateBtn.setEnabled(True)
                         self.generateBtn.setText('產生')
                     except Exception:
                         pass
+
                     try:
                         if not results:
                             QtWidgets.QMessageBox.information(self, 'Info', '未產生追問或發生錯誤，請查看日誌')
@@ -1216,118 +1349,130 @@ class CopilotFormUI(QtWidgets.QWidget):
                 self.pickedTable = None
 
             # when a checkbox in the top table is checked, move that row to pickedTable
-            try:
-                def _on_top_item_changed(item):
-                    try:
-                        # 「過濾掉不感興趣的事件」**，確保只有當使用者「勾選了第一欄的 Checkbox」時，程式才會繼續執行後續邏輯。
-                        if item is None or not getattr(self, 'tableWidget', None):
-                            return
-                        if item.column() != 0:  # 只關心「第 0 欄」（最左邊那欄）的變化
-                            return
-                        if item.checkState() != QtCore.Qt.Checked: # 當狀態變為 Checked（已勾選）時，程式才會通過這一關，進入後面的核心業務邏輯。
-                            return
+            # 勾選第一欄的 Checkbox 後，將該列移動到下方的 pickedTable
+            def _on_top_item_changed(item):
+                try:
+                    # 「過濾掉不感興趣的事件」**，確保只有當使用者「勾選了第一欄的 Checkbox」時，程式才會繼續執行後續邏輯。
+                    if item is None or not getattr(self, 'tableWidget', None):
+                        return
+                    if item.column() != 0:  # 只關心「第 0 欄」（最左邊那欄）的變化
+                        return
+                    if item.checkState() != QtCore.Qt.Checked: # 當狀態變為 Checked（已勾選）時，程式才會通過這一關，進入後面的核心業務邏輯。
+                        return
 
-                        # log checkbox selection for debugging/analytics
-                        # try:
-                        #     r = item.row()
-                        #     ti = self.tableWidget.item(r, 2) if getattr(self, 'tableWidget', None) is not None else None
-                        #     qtxt = ti.text() if ti is not None else ''
-                        #     logger.info(f'Table checkbox checked - row={r}, question="{qtxt}"')
-                        # except Exception:
-                        #     logger.exception('Failed to log table checkbox selection')
+                    # capture row data
+                    row = item.row()
 
-                        # capture row data
-                        row = item.row()
-                        # preserve original index (if present) so we can restore ordering later
-                        question_id = item.data(QtCore.Qt.UserRole)  # 開發者自定義用途, 原本存question_id
-
-                        typ_item = self.tableWidget.item(row, 1)    # 第二欄：通常是「題目類型」（如：追問）
-                        q_item = self.tableWidget.item(row, 2)      # 第三欄：題目本文
-                        typ_text = typ_item.text() if typ_item is not None else ''
-                        q_text = q_item.text() if q_item is not None else ''
-
-                        # force model to reflect checked state and repaint so user sees the check
+                    # 只允許第一列被勾選移動，其他列的勾選會被自動還原為未勾選狀態
+                    if row != 0:
                         try:
-                            idx0 = self.tableWidget.model().index(row, 0)
-                            self.tableWidget.model().setData(idx0, QtCore.Qt.Checked, QtCore.Qt.CheckStateRole)
+                            # revert check state for non-first rows
+                            idx_revert = self.tableWidget.model().index(row, 0)
+                            self.tableWidget.model().setData(idx_revert, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
                             self.tableWidget.viewport().update()
+                            logger.info(f'Ignored checkbox on non-first row {row}; reverted to Unchecked')
                         except Exception:
-                            logger.exception("tableWidget: forcing model update for checked state failed")
+                            logger.exception('Failed to revert checkbox state for non-first row')
+                        return
+                    
+                    # preserve original index (if present) so we can restore ordering later
+                    question_id = item.data(QtCore.Qt.UserRole)  # 開發者自定義用途, 原本存question_id
 
-                        # delay actual row removal/move slightly so the painted checkmark is visible
-                        def _do_move():
-                            try:
-                                # remove from top table (block signals while modifying)
-                                self.tableWidget.blockSignals(True)
-                                try:
-                                    self.tableWidget.removeRow(row)
-                                finally:
-                                    self.tableWidget.blockSignals(False)
+                    typ_item = self.tableWidget.item(row, 1)    # 第二欄：通常是「題目類型」（如：追問）
+                    q_item = self.tableWidget.item(row, 2)      # 第三欄：題目本文
+                    typ_text = typ_item.text() if typ_item is not None else ''
+                    q_text = q_item.text() if q_item is not None else ''
 
-                                # append to pickedTable
-                                if getattr(self, 'pickedTable', None) is not None:
-                                    r2 = self.pickedTable.rowCount()
-                                    self.pickedTable.insertRow(r2)
-                                    # keep picked table row height consistent with checkbox delegate
-                                    try:
-                                        vh2 = self.pickedTable.verticalHeader()
-                                        dsize = None
-                                        try:
-                                            dsize = getattr(self._checkbox_delegate, '_size', None)
-                                        except Exception:
-                                            dsize = None
-                                        if not dsize:
-                                            dsize = 20
-                                        minh = max(vh2.defaultSectionSize(), dsize + 20)
-                                        vh2.setDefaultSectionSize(minh)
-                                        self.pickedTable.setRowHeight(r2, minh)
-
-                                    except Exception:
-                                        logger.exception("pickedTable: setting row height failed")
-
-                                    # first column: checkbox (checked) so user can uncheck to move back
-                                    i0 = QtWidgets.QTableWidgetItem()
-                                    try:
-                                        i0.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
-                                    except Exception:
-                                        logger.exception("pickedTable: setting item flags failed")
-                                      
-                                    # bottom table should show unchecked initially
-                                    i0.setCheckState(QtCore.Qt.Unchecked)
-                                    # store original index so we can reinsert in the same order
-                                    i0.setData(QtCore.Qt.UserRole, question_id)
-                                    self.pickedTable.setItem(r2, 0, i0)
-
-                                    try:
-                                        idx_p = self.pickedTable.model().index(r2, 0)
-                                        self.pickedTable.model().setData(idx_p, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
-                                        self.pickedTable.viewport().update()
-                                    except Exception:
-                                        pass
-
-                                    # second and third columns: type and question text
-                                    item1_p = QtWidgets.QTableWidgetItem(typ_text)
-                                    item1_p.setFlags(item1_p.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
-                                    self.pickedTable.setItem(r2, 1, item1_p)
-                                    it2 = QtWidgets.QTableWidgetItem(q_text)
-                                    it2.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
-                                    self.pickedTable.setItem(r2, 2, it2)
-
-                                    # no content button for picked rows (column removed)
-                                    try:
-                                        self.pickedTable.resizeRowsToContents()
-                                    except Exception:
-                                        pass
-                            except Exception:
-                                pass
-
-                        QtCore.QTimer.singleShot(80, _do_move)
+                    # force model to reflect checked state and repaint so user sees the check
+                    try:
+                        idx0 = self.tableWidget.model().index(row, 0)
+                        self.tableWidget.model().setData(idx0, QtCore.Qt.Checked, QtCore.Qt.CheckStateRole)
+                        self.tableWidget.viewport().update()
                     except Exception:
-                        logger.exception("_on_top_item_changed failed")
+                        logger.exception("tableWidget: forcing model update for checked state failed")
 
-                self.tableWidget.itemChanged.connect(_on_top_item_changed)
-            except Exception:
-                logger.exception("tableWidget: itemChanged signal connection failed")
+                    # trigger flush for current top question before moving it to pickedTable
+                    try:
+                        try:
+                            flush_current_sound()
+                        except NameError:
+                            # _on_flush_clicked may not be defined in some contexts; ignore if absent
+                            logger.exception('_on_flush_clicked not available in this scope')
+                    except Exception:
+                        logger.exception('Failed to invoke _on_flush_clicked from _on_top_item_changed')
+
+                    # delay actual row removal/move slightly so the painted checkmark is visible
+                    def _do_move():
+                        try:
+                            # remove from top table (block signals while modifying)
+                            self.tableWidget.blockSignals(True)
+                            try:
+                                self.tableWidget.removeRow(row)
+                            finally:
+                                self.tableWidget.blockSignals(False)
+
+                            # append to pickedTable
+                            if getattr(self, 'pickedTable', None) is not None:
+                                r2 = self.pickedTable.rowCount()
+                                self.pickedTable.insertRow(r2)
+                                # keep picked table row height consistent with checkbox delegate
+                                try:
+                                    vh2 = self.pickedTable.verticalHeader()
+                                    dsize = None
+                                    try:
+                                        dsize = getattr(self._checkbox_delegate, '_size', None)
+                                    except Exception:
+                                        dsize = None
+                                    if not dsize:
+                                        dsize = 20
+                                    minh = max(vh2.defaultSectionSize(), dsize + 20)
+                                    vh2.setDefaultSectionSize(minh)
+                                    self.pickedTable.setRowHeight(r2, minh)
+
+                                except Exception:
+                                    logger.exception("pickedTable: setting row height failed")
+
+                                # first column: checkbox (checked) so user can uncheck to move back
+                                i0 = QtWidgets.QTableWidgetItem()
+                                try:
+                                    i0.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                                except Exception:
+                                    logger.exception("pickedTable: setting item flags failed")
+                                    
+                                # bottom table should show unchecked initially
+                                i0.setCheckState(QtCore.Qt.Unchecked)
+                                # store original index so we can reinsert in the same order
+                                i0.setData(QtCore.Qt.UserRole, question_id)
+                                self.pickedTable.setItem(r2, 0, i0)
+
+                                try:
+                                    idx_p = self.pickedTable.model().index(r2, 0)
+                                    self.pickedTable.model().setData(idx_p, QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
+                                    self.pickedTable.viewport().update()
+                                except Exception:
+                                    pass
+
+                                # second and third columns: type and question text
+                                item1_p = QtWidgets.QTableWidgetItem(typ_text)
+                                item1_p.setFlags(item1_p.flags() | QtCore.Qt.ItemIsSelectable | QtCore.Qt.ItemIsEnabled)
+                                self.pickedTable.setItem(r2, 1, item1_p)
+                                it2 = QtWidgets.QTableWidgetItem(q_text)
+                                it2.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                                self.pickedTable.setItem(r2, 2, it2)
+
+                                # no content button for picked rows (column removed)
+                                try:
+                                    self.pickedTable.resizeRowsToContents()
+                                except Exception:
+                                    pass
+                        except Exception:
+                            pass
+
+                    QtCore.QTimer.singleShot(80, _do_move)
+                except Exception:
+                    logger.exception("_on_top_item_changed failed")
+
+            self.tableWidget.itemChanged.connect(_on_top_item_changed)
 
 
             # if pickedTable exists, set delegate for its checkbox column and handle uncheck -> move back
@@ -1459,6 +1604,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 try:
                     m = self.pickedTable.model()
                     m.dataChanged.connect(_on_picked_model_changed)
+
                 except Exception:
                     logger.exception("pickedTable: dataChanged signal connection failed")
 
@@ -1590,9 +1736,9 @@ class CopilotFormUI(QtWidgets.QWidget):
                     logger.info(f"REC stopped at {ts}, elapsed={elapsed}")
                     thr = getattr(self, '_transcribe_thread', None)
                     worker_present = getattr(self, '_transcribe_worker', None) is not None
-                    logger.debug(f"transcribe_thread present={thr is not None}, transcribe_worker present={worker_present}")
+                    logger.info(f"transcribe_thread present={thr is not None}, transcribe_worker present={worker_present}")
                     summary_timer = getattr(self, '_summary_timer', None)
-                    logger.debug(f"summary_timer running={(summary_timer is not None and summary_timer.isActive()) if summary_timer is not None else False}")
+                    logger.info(f"summary_timer running={(summary_timer is not None and summary_timer.isActive()) if summary_timer is not None else False}")
                     # log current top question store sizes for quick inspection
                     try:
                         qcount = len(getattr(self, '_question_store', {}))
@@ -1699,10 +1845,39 @@ class CopilotFormUI(QtWidgets.QWidget):
             if not mp3_path:
                 return
             
-            qkey = self._get_top_question_key()
+            # 如果是Flush的會走這裡, 取得之前存的值
+            # Prefer a recently-set flush intent so that mp3 produced by a flush
+            # is attributed to the intended question instead of whatever is
+            # currently the top row at callback time.
+            qkey = None
+            try:
+                intended = getattr(self, '_flush_intended_question_id', None)
+                ts = getattr(self, '_flush_intended_ts', 0)
+                if intended is not None and ts:
+                    # use datetime to compute age (file already imports datetime elsewhere)
+                    age = datetime.now().timestamp() - float(ts)
+                    if age <= 3:
+                        # normalize to 'qN' form if necessary
+                        qkey = f'q{intended}' if not str(intended).startswith('q') else str(intended)
+                        # clear intent immediately so it's not reused for subsequent callbacks
+                        try:
+                            self._flush_intended_question_id = None
+                            self._flush_intended_ts = 0
+                        except Exception:
+                            logger.exception('Failed to clear flush intent markers')
+            except Exception:
+                logger.exception('Error while checking flush intent markers')
+
+            # 如果不是flush來的, 就用原方法取第一筆
+            if qkey is None:
+                qkey = self._get_top_question_key()
+
+            # Finally, add into store (this will run further processing: transcription, summary)
             self._add_mp3_into_store(qkey, mp3_path)
         except Exception:
             logger.exception("_record_mp3_path failed")
+
+
 
     # 用來除錯用的按鈕, 按下時, 顯示這個目前store裡的內容
     def _show_question_store_dialog(self):
@@ -1782,67 +1957,6 @@ class CopilotFormUI(QtWidgets.QWidget):
         except Exception:
             logger.exception("Failed to handle transcribed text")
 
-    # 顯示這個問題相關的記錄文字
-    # def _show_question_content_by_widget(self, table: QtWidgets.QTableWidget, btn: QtWidgets.QPushButton):
-    #     try:
-    #         # find the row that contains this button
-    #         row = None
-    #         for r in range(table.rowCount()):
-    #             try:
-    #                 if table.cellWidget(r, 3) is btn:
-    #                     row = r
-    #                     break
-    #             except Exception:
-    #                 logger.exception("Failed to find row containing button")
-
-    #         if row is None:
-    #             # fallback: try find by objectName
-    #             for r in range(table.rowCount()):
-    #                 try:
-    #                     w = table.cellWidget(r, 3)
-    #                     if w is btn:
-    #                         row = r
-    #                         break
-    #                 except Exception:
-    #                     logger.exception("Failed to find row containing button")
-
-    #         qid = None
-    #         try:
-    #             it = table.item(row, 0) if row is not None else None
-    #             if it is not None:
-    #                 qid = it.data(QtCore.Qt.UserRole)
-    #         except Exception:
-    #             qid = None
-    #         if qid is None:
-    #             qkey = '__top'
-    #         else:
-    #             qkey = f'q{qid}'
-    #         txt = self._rec_question_acc.get(qkey, '') or ''
-
-    #         # show in a dialog with a read-only text edit
-    #         dlg = QtWidgets.QDialog(self)
-    #         dlg.setWindowTitle('問題內容')
-    #         dlg.resize(640, 420)
-    #         lo = QtWidgets.QVBoxLayout(dlg)
-    #         te = QtWidgets.QTextEdit(dlg)
-    #         te.setReadOnly(True)
-    #         try:
-    #             te.setPlainText(txt)
-    #         except Exception:
-    #             te.setText(txt)
-    #         lo.addWidget(te)
-    #         btns = QtWidgets.QHBoxLayout()
-    #         btns.addStretch(1)
-    #         ok = QtWidgets.QPushButton('關閉', dlg)
-    #         ok.clicked.connect(dlg.accept)
-    #         btns.addWidget(ok)
-    #         lo.addLayout(btns)
-    #         dlg.exec()
-    #     except Exception:
-    #         try:
-    #             QtWidgets.QMessageBox.information(self, '內容', self._rec_question_acc.get('__top', '') or '')
-    #         except Exception:
-    #             logger.exception("Failed to show information message box for question content")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1991,9 +2105,16 @@ def open_applicant_dialog(parent):
 
                                 qkey = f'q{question_id}'
                                 if qkey not in parent._question_store:
-                                    parent._question_store[qkey] = {'question_id': question_id, 'mp3_list': [], 'mp3_text': [], 
-                                                                    'stt_text': [], 'ai_converted_result': '', 
-                                                                    'ai_summary': '', 'weight': 1, 'score': 0}
+                                    parent._question_store[qkey] = {'question_id': question_id, 
+                                                                    'question': question.get('question', '') if isinstance(question, dict) else str(question),
+                                                                    'focus': question.get('evaluation_focus', '' ) if isinstance(question, dict) else '',
+                                                                    'mp3_list': [], 
+                                                                    'mp3_text': [], 
+                                                                    'stt_text': [], 
+                                                                    'ai_converted_result': '', 
+                                                                    'ai_summary': '', 
+                                                                    'weight': question.get('weight', 1) if isinstance(question, dict) else 1,
+                                                                    'score': 0}
                             except Exception:
                                 logger.exception("Failed to init question_store for suggested question")
                         except Exception:

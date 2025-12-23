@@ -15,23 +15,29 @@ except Exception:
 
 logger = logging.getLogger(__name__)
 
-def _azure_recorder_mp3_callback(mp3_path):
-    logger.info(f'Invoking _azure_recorder_mp3_callback with path: {mp3_path}')
+def _generate_new_mp3_callback(mp3_path):
+    """
+    只要產生mp3檔案就會呼叫此函式通知UI
+    
+    :param mp3_path: 說明
+    """
+    logger.info(f'Invoking BackgroundRecorder._generate_new_mp3_callback with path: {mp3_path}')
+
     try:
         # user-provided callback should be stored under `_azure_recorder_mp3_user_callback`
         cb = globals().get('_azure_recorder_mp3_user_callback')
-        logger.info(f'_azure_recorder_mp3_user_callback resolved to: {repr(cb)}')
+        logger.info(f'copilot_form_ui_loader._azure_recorder_mp3_user_callback resolved to: {repr(cb)}')
         if callable(cb):
             try:
                 res = cb(mp3_path)
-                logger.info(f'_azure_recorder_mp3_user_callback called successfully, returned: {repr(res)}')
+                logger.info(f'global _azure_recorder_mp3_user_callback called successfully, returned: {repr(res)}')
             except Exception:
-                logger.exception("_azure_recorder_mp3_user_callback raised an exception")
+                logger.exception("_generate_new_mp3_callback raised an exception")
         else:
-            logger.info("_azure_recorder_mp3_user_callback is not callable or not set.")
+            logger.info("_generate_new_mp3_callback is not callable or not set.")
 
     except Exception:
-        logger.exception("Failed to invoke _azure_recorder_mp3_callback")
+        logger.exception("Failed to invoke _generate_new_mp3_callback")
 
 
 def _background_record_to_file(out_basename=None, stop_event: threading.Event = None, flush_event: threading.Event = None, flush_done_event: threading.Event = None):
@@ -124,7 +130,7 @@ def _background_record_to_file(out_basename=None, stop_event: threading.Event = 
                             logger.exception("設定 flush_done_event 失敗")
 
                         # invoke global callback if provided (notify UI of new mp3)
-                        _azure_recorder_mp3_callback(mp3_path)
+                        _generate_new_mp3_callback(mp3_path)
 
                     except Exception as e:
                         logger.exception(f"⚠️ 轉檔成 MP3 失敗: {e}")
@@ -196,7 +202,7 @@ def _background_record_to_file(out_basename=None, stop_event: threading.Event = 
                         logger.exception("設定 flush_done_event 失敗")
 
                 # invoke global callback if provided (notify UI of new mp3)
-                _azure_recorder_mp3_callback(mp3_path)                
+                _generate_new_mp3_callback(mp3_path)                
 
                 # 如果 flush_done_event 有設定，表示呼叫端在等候這次的存檔完成，呼叫 set() 通知它
                 if flush_done_event is not None and flush_done_event.is_set():
