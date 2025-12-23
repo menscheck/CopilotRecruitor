@@ -211,6 +211,131 @@ class CopilotFormUI(QtWidgets.QWidget):
             logger.exception('call_api_to_update_question: unexpected error')
             return False
 
+    def _post_update_interview_result(self, applicant_id: int, result: str) -> bool:
+        """POST applicant interview result to HRMIS endpoint.
+
+        Returns True on success (HTTP 2xx), False otherwise.
+        """
+        try:
+            hrmis_base = os.environ.get('HRMIS_API_URL')
+            if not hrmis_base:
+                logger.error('_post_update_interview_result: HRMIS_API_URL not set')
+                return False
+
+            url = hrmis_base.rstrip('/') + '/api/applicants/updateInterviewResult'
+            import requests
+            payload = {'applicant_id': int(applicant_id), 'result': result}
+            try:
+                resp = requests.post(url, json=payload, timeout=8)
+                status = getattr(resp, 'status_code', None)
+                body = getattr(resp, 'text', '')
+                logger.info(f'_post_update_interview_result: POST {url} -> status {status}, body: {body}')
+                return 200 <= int(status) < 300
+            except Exception:
+                logger.exception('_post_update_interview_result: requests POST failed')
+                return False
+
+        except Exception:
+            logger.exception('_post_update_interview_result: unexpected error')
+            return False
+
+    def _confirm_and_update_result(self, result_str: str):
+        """Confirm recording/questions state and update interview result in background."""
+        try:
+            logger.info(f"_confirm_and_update_result invoked with result={result_str}")
+            need_confirm = False
+            reasons = []
+            # if recording is active, ask for confirmation (do not stop yet)
+            try:
+                if getattr(self, 'rec_on', False):
+                    need_confirm = True
+                    reasons.append('目前仍在錄音中')
+            except Exception:
+                logger.exception('Failed checking rec_on flag')
+
+            # check remaining questions: if table has rows we assume some questions remain
+            try:
+                if getattr(self, 'tableWidget', None) is not None and self.tableWidget.rowCount() > 0:
+                    need_confirm = True
+                    reasons.append(f'尚有 {self.tableWidget.rowCount()} 題未完成')
+            except Exception:
+                logger.exception('_confirm_and_update_result: failed checking tableWidget')
+
+            if need_confirm:
+                msg = '；'.join(reasons) + f'。確定要將面試結果設為「{"通過" if result_str=="pass" else "不通過"}」嗎？'
+                resp = QtWidgets.QMessageBox.question(self, '確認', msg, QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+                if resp != QtWidgets.QMessageBox.Yes:
+                    return
+
+
+            # user confirmed — if recording is still active, stop it now
+            try:
+                if getattr(self, 'rec_on', False):
+                    logger.info('_confirm_and_update_result: stopping active recording after user confirmation')
+                    try:
+                        self._toggle_rec()
+                    except Exception:
+                        logger.exception('Failed to stop recording via _toggle_rec')
+            except Exception:
+                logger.exception('Error while attempting to stop recording after confirmation')
+
+            applicant_id = getattr(self, 'selected_applicant_id', None)
+            if applicant_id is None:
+                QtWidgets.QMessageBox.warning(self, '錯誤', '尚未選擇應徵者，無法更新結果')
+                return
+
+            # disable buttons while updating
+            try:
+                if getattr(self, 'passBtn', None) is not None:
+                    self.passBtn.setEnabled(False)
+                if getattr(self, 'rejectBtn', None) is not None:
+                    self.rejectBtn.setEnabled(False)
+            except Exception:
+                logger.exception('Failed to disable pass/reject buttons')
+
+            def _worker(aid, res_str):
+                ok = self._post_update_interview_result(aid, res_str)
+                # notify user on main thread
+                def _notify():
+                    if ok:
+                        QtWidgets.QMessageBox.information(self, '完成', '面試結果已更新')
+                    else:
+                        QtWidgets.QMessageBox.warning(self, '失敗', '更新面試結果失敗，請查看日誌')
+                    # re-enable buttons only on failure so user can retry
+                    if not ok:
+                        try:
+                            if getattr(self, 'passBtn', None) is not None:
+                                self.passBtn.setEnabled(True)
+                            if getattr(self, 'rejectBtn', None) is not None:
+                                self.rejectBtn.setEnabled(True)
+                        except Exception:
+                            logger.exception('Failed to re-enable pass/reject buttons')
+
+                try:
+                    QtCore.QTimer.singleShot(0, _notify)
+                except Exception:
+                    logger.exception('Failed to schedule notification after update')
+
+            t = threading.Thread(target=_worker, args=(applicant_id, result_str), daemon=True)
+            t.start()
+
+        except Exception:
+            logger.exception('_confirm_and_update_result: unexpected error')
+
+    def on_pass_clicked(self):
+        try:
+            logger.info('on_pass_clicked invoked')
+            self._confirm_and_update_result('pass')
+        except Exception:
+            logger.exception('on_pass_clicked failed')
+
+    def on_reject_clicked(self):
+        try:
+            logger.info('on_reject_clicked invoked')
+            self._confirm_and_update_result('fail')
+        except Exception:
+            logger.exception('on_reject_clicked failed')
+
     # Recompute aggregated weighted score based on rows present in pickedTable
     def _recompute_and_update_score(self):
         logger.info("_recompute_and_update_score called")
@@ -1070,9 +1195,15 @@ class CopilotFormUI(QtWidgets.QWidget):
 
         # wire basic interactions
         if self.passBtn:
-            self.passBtn.clicked.connect(lambda: None)
+            try:
+                self.passBtn.clicked.connect(self.on_pass_clicked, QtCore.Qt.ConnectionType.UniqueConnection)
+            except Exception:
+                logger.exception('Failed to connect passBtn to handler')
         if self.rejectBtn:
-            self.rejectBtn.clicked.connect(lambda: None)
+            try:
+                self.rejectBtn.clicked.connect(self.on_reject_clicked, QtCore.Qt.ConnectionType.UniqueConnection)
+            except Exception:
+                logger.exception('Failed to connect rejectBtn to handler')
         
         # REC Button
         if self.recBtn:
