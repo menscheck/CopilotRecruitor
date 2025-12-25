@@ -473,13 +473,25 @@ class CopilotFormUI(QtWidgets.QWidget):
         self.extTextEdit = self.findChild(QtWidgets.QTextEdit, 'extTextEdit')
 
         try:
-            f = self.timelineTextEdit.font()
-            f.setPointSize(12)
-            self.timelineTextEdit.setFont(f)
+            # Increase font size for readability. Use both QFont and stylesheet
+            # so that widget chrome and content both render larger across platforms.
+ 
+            try:
+                self.timelineTextEdit.setFontPointSize(16)
+            except Exception:
+                pass
 
-            f = self.extTextEdit.font()
-            f.setPointSize(12)
-            self.extTextEdit.setFont(f)
+            # f = self.extTextEdit.font()
+            # f.setPointSize(16)
+            # self.extTextEdit.setFont(f)
+            # try:
+            #     self.extTextEdit.setStyleSheet('font-size:16pt;')
+            # except Exception:
+            #     pass
+            try:
+                self.extTextEdit.setFontPointSize(16)
+            except Exception:
+                pass
         except Exception:
             logger.exception("sttTextEdit: setting font failed")
 
