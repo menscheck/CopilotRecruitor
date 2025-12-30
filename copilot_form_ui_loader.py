@@ -1282,6 +1282,130 @@ class CopilotFormUI(QtWidgets.QWidget):
             except Exception:
                 logger.exception("webView: setUrl failed")
 
+            # ===== 新增：注入自訂 CSS =====
+            def inject_custom_css():
+                """在頁面載入完成後注入自訂 CSS"""
+                custom_css = """
+                <style>
+                /* 整體頁面樣式 */
+                body {
+                    font-family: 'Microsoft JhengHei', 'PingFang TC', -apple-system, sans-serif;
+                    font-size: 16px;
+                    line-height: 1.6;
+                    color: #333;
+                    padding: 20px;
+                    max-width: 1200px;
+                    margin: 0 auto;
+                }
+                
+                /* 標題樣式 */
+                h1, h2, h3 {
+                    font-weight: 600;
+                    margin-top: 24px;
+                    margin-bottom: 12px;
+                    color: #1976d2;
+                }
+                
+                h1 { font-size: 28px; }
+                h2 { font-size: 22px; }
+                h3 { font-size: 18px; }
+                
+                /* 段落間距 */
+                p {
+                    margin-bottom: 12px;
+                }
+                
+                /* 清單樣式 */
+                ul, ol {
+                    padding-left: 24px;
+                    margin-bottom: 16px;
+                }
+                
+                li {
+                    margin-bottom: 8px;
+                }
+                
+                /* 區塊容器 */
+                .section {
+                    background: #f5f7f9;
+                    padding: 16px;
+                    border-radius: 8px;
+                    margin-bottom: 16px;
+                }
+                
+                /* 表格樣式 */
+                table {
+                    width: 100%;
+                    border-collapse: collapse;
+                    margin-bottom: 20px;
+                }
+                
+                th, td {
+                    padding: 12px;
+                    text-align: left;
+                    border-bottom: 1px solid #e0e0e0;
+                }
+                
+                th {
+                    background-color: #d6eaf8;
+                    font-weight: 600;
+                    font-size: 16px;
+                }
+                
+                /* 標籤/按鈕樣式 */
+                .tab-button, button {
+                    font-size: 16px;
+                    padding: 10px 20px;
+                    border-radius: 6px;
+                    border: none;
+                    cursor: pointer;
+                    background: #1976d2;
+                    color: white;
+                    margin-right: 8px;
+                }
+                
+                .tab-button:hover, button:hover {
+                    background: #2a79c6;
+                }
+                
+                /* 強調文字 */
+                strong, b {
+                    font-weight: 600;
+                    color: #1565c0;
+                }
+                
+                /* 連結樣式 */
+                a {
+                    color: #1976d2;
+                    text-decoration: none;
+                }
+                
+                a:hover {
+                    text-decoration: underline;
+                }
+                </style>
+                """
+                
+                # 使用 JavaScript 注入 CSS
+                js_code = f"""
+                (function() {{
+                    var style = document.createElement('style');
+                    style.textContent = `{custom_css}`;
+                    document.head.appendChild(style);
+                }})();
+                """
+                
+                try:
+                    self.webView.page().runJavaScript(js_code)
+                    logger.info("Custom CSS injected successfully")
+                except Exception:
+                    logger.exception("Failed to inject custom CSS")
+            
+            # 連接載入完成信號
+            try:
+                self.webView.loadFinished.connect(lambda ok: inject_custom_css() if ok else None)
+            except Exception:
+                logger.exception("Failed to connect loadFinished signal")
 
         # adjust table header so the last column (題目) stretches to fill remaining space
         if self.tableWidget:
