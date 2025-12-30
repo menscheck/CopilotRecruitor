@@ -5,13 +5,14 @@ import time
 from datetime import datetime
 import logging
 import json
-# module logger
-logger = logging.getLogger(__name__)
-logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 from TranscribeWorker import TranscribeWorker
 from ApplicantDialog import ApplicantDialog
 from FetchThread import FetchApiThread
 from followups import generate_followups_for_latest_qa
+
+# module logger
+logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 
 UI_PATH = os.path.join(os.path.dirname(__file__), 'copilot_form.ui')
 
@@ -458,6 +459,45 @@ class CopilotFormUI(QtWidgets.QWidget):
         except Exception:
             logger.exception('Failed to set initial enabled state for action buttons')
 
+        # 調整選擇應徵者與分數區塊高度，使其與 PASS/REJECT 區塊一致
+        try:
+            # make applicant panel and score frame match controlFrame height (72)
+            applicant_panel = self.findChild(QtWidgets.QWidget, 'applicantPanel')
+            score_frame = self.findChild(QtWidgets.QWidget, 'scoreFrame')
+            target_h = 72
+            if applicant_panel is not None:
+                try:
+                    applicant_panel.setMaximumHeight(target_h)
+                except Exception:
+                    pass
+            if score_frame is not None:
+                try:
+                    score_frame.setMaximumHeight(target_h)
+                except Exception:
+                    pass
+
+            if getattr(self, 'selectApplicantBtn', None) is not None:
+                try:
+                    # match dimensions to PASS button if available
+                    pass_btn = getattr(self, 'passBtn', None) or self.findChild(QtWidgets.QPushButton, 'passBtn')
+                    if pass_btn is not None:
+                        try:
+                            sz = pass_btn.sizeHint()
+                            # set width to at least pass button width, and match height
+                            self.selectApplicantBtn.setMinimumWidth(max(self.selectApplicantBtn.minimumWidth(), sz.width()))
+                            self.selectApplicantBtn.setMinimumHeight(sz.height())
+                        except Exception:
+                            # fallback to reasonable default
+                            self.selectApplicantBtn.setMinimumSize(110, 52)
+                    else:
+                        self.selectApplicantBtn.setMinimumSize(110, 52)
+
+                    sbf = self.selectApplicantBtn.font(); sbf.setPointSize(12); self.selectApplicantBtn.setFont(sbf)
+                except Exception:
+                    logger.exception('Failed to adjust selectApplicantBtn size')
+        except Exception:
+            logger.exception('Failed to normalize applicant/score heights')
+
         # checkbox 置中的class
         # Delegate for larger centered checkboxes in the first column
         try:
@@ -565,6 +605,11 @@ class CopilotFormUI(QtWidgets.QWidget):
                             except Exception:
                                 logger.exception('Failed to set flushBtn initial disabled state')
                         gen_layout.addWidget(self.flushBtn)
+                        # 隱藏輸出按鈕（flushBtn），使用者要求不顯示此按鈕
+                        try:
+                            self.flushBtn.hide()
+                        except Exception:
+                            logger.exception('Failed to hide flushBtn')
 
 
                         # connect click handler
@@ -1170,6 +1215,62 @@ class CopilotFormUI(QtWidgets.QWidget):
         except Exception:
             logger.exception("action button icon setup failed")
 
+        # 確保在 PASS 按鈕完成所有設定之後，再同步調整選擇應徵者按鈕高度以配合 UI
+        try:
+            pass_btn = getattr(self, 'passBtn', None) or self.findChild(QtWidgets.QPushButton, 'passBtn')
+            if pass_btn is not None and getattr(self, 'selectApplicantBtn', None) is not None:
+                try:
+                    sz = pass_btn.sizeHint()
+                    self.selectApplicantBtn.setMinimumWidth(max(self.selectApplicantBtn.minimumWidth(), sz.width()))
+                    self.selectApplicantBtn.setMinimumHeight(sz.height())
+                    # also mirror font and icon if any
+                    try:
+                        self.selectApplicantBtn.setFont(pass_btn.font())
+                    except Exception:
+                        pass
+                except Exception:
+                    logger.exception('Failed to align selectApplicantBtn to passBtn after icons setup')
+        except Exception:
+            logger.exception('Post-action-button sizing failed')
+
+        # 如果上面仍不同步，延遲一次在事件循環後強制使用 PASS 實際高度
+        try:
+            def _align_after_show():
+                try:
+                    pb = getattr(self, 'passBtn', None) or self.findChild(QtWidgets.QPushButton, 'passBtn')
+                    sab = getattr(self, 'selectApplicantBtn', None)
+                    if pb is None or sab is None:
+                        return
+                    h = pb.height() if pb.height() > 0 else pb.sizeHint().height()
+                    w = pb.width() if pb.width() > 0 else pb.sizeHint().width()
+                    try:
+                        sab.setFixedHeight(h)
+                        sab.setMinimumWidth(w)
+                    except Exception:
+                        try:
+                            sab.setMinimumSize(w, h)
+                        except Exception:
+                            pass
+                    # also adjust containing panels
+                    try:
+                        ap = self.findChild(QtWidgets.QWidget, 'applicantPanel')
+                        sf = self.findChild(QtWidgets.QWidget, 'scoreFrame')
+                        if ap is not None:
+                            ap.setFixedHeight(h + 16)
+                        if sf is not None:
+                            sf.setFixedHeight(h + 16)
+                    except Exception:
+                        pass
+                except Exception:
+                    logger.exception('_align_after_show failed')
+
+            try:
+                QtCore.QTimer.singleShot(0, _align_after_show)
+            except Exception:
+                _align_after_show()
+        except Exception:
+            logger.exception('Deferred align scheduling failed')
+
         # find embedded web view (left column)
         self.webView = self.findChild(QtWebEngineWidgets.QWebEngineView, 'webView')
 
@@ -1292,12 +1393,12 @@ class CopilotFormUI(QtWidgets.QWidget):
                             self.extTextEdit.setPlainText(out_text)
                     except Exception:
                         logger.exception('Failed to update extTextEdit with results (signal)')
-                    try:
-                        if getattr(self, 'timelineTextEdit', None) is not None:
-                            status_line = '已產生追問' if results else '未產生追問或發生錯誤'
-                            self.timelineTextEdit.append(status_line)
-                    except Exception:
-                        logger.exception('Failed to append status to timelineTextEdit (signal)')
+                    # try:
+                    #     if getattr(self, 'timelineTextEdit', None) is not None:
+                    #         status_line = '已產生追問' if results else '未產生追問或發生錯誤'
+                    #         self.timelineTextEdit.append(status_line)
+                    # except Exception:
+                    #     logger.exception('Failed to append status to timelineTextEdit (signal)')
                     
                     try:
                         self.generateBtn.setEnabled(True)
