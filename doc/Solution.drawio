@@ -874,7 +874,7 @@
             <mxPoint as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="CzBoSyNUmbUWAMeZ-Pvy-17" value="&lt;div&gt;Gemini 2.5 Flash/Gemini 3.0&lt;/div&gt;&lt;div&gt;Azure Speech&amp;nbsp;&lt;/div&gt;&lt;div&gt;Google Speech to Text&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div&gt;PySide 6&lt;/div&gt;&lt;div&gt;&lt;div&gt;Flask(ATS on Azure Container App)&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;background-color: transparent; color: light-dark(rgb(0, 0, 0), rgb(255, 255, 255));&quot;&gt;Mongodb Atlas&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;align=left;" parent="1" vertex="1">
+        <mxCell id="CzBoSyNUmbUWAMeZ-Pvy-17" value="&lt;div&gt;Gemini 2.5 Flash/Gemini 3.0&lt;/div&gt;&lt;div&gt;Azure Speech /&amp;nbsp;&lt;span style=&quot;background-color: transparent; color: light-dark(rgb(0, 0, 0), rgb(255, 255, 255));&quot;&gt;Google Speech to Text&lt;/span&gt;&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div&gt;PySide 6&lt;/div&gt;&lt;div&gt;&lt;div&gt;Flask(ATS on Azure Container App)&lt;/div&gt;&lt;div&gt;&lt;span style=&quot;background-color: transparent; color: light-dark(rgb(0, 0, 0), rgb(255, 255, 255));&quot;&gt;Mongodb Atlas&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;align=left;" parent="1" vertex="1">
           <mxGeometry x="77.59999999999997" y="280" width="255.4" height="140" as="geometry" />
         </mxCell>
         <mxCell id="aeqsXtSCz4BWb_QtV7TZ-1" value="&lt;div&gt;ATS API on&amp;nbsp;&lt;/div&gt;Azure" style="image;aspect=fixed;html=1;points=[];align=center;fontSize=12;image=img/lib/azure2/containers/App_Services.svg;" parent="1" vertex="1">
