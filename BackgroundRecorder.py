@@ -5,6 +5,11 @@ import wave
 from datetime import datetime
 import logging
 try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except Exception:
+    pass
+try:
     import pyaudio
 except Exception:
     pyaudio = None
@@ -77,7 +82,7 @@ def _background_record_to_file(out_basename=None, stop_event: threading.Event = 
     except Exception:
         pass
 
-    seg_seconds = 60
+    seg_seconds = int(os.environ.get('MP3_SEGMENT_SECONDS', '30'))
     chunks_per_sec = RATE // CHUNK
     if chunks_per_sec <= 0:
         chunks_per_sec = 1

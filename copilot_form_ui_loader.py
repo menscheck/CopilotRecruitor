@@ -736,23 +736,6 @@ class CopilotFormUI(QtWidgets.QWidget):
 
                         self.flushBtn.clicked.connect(flush_current_sound)
 
-                        # add a button to view the current question_store contents
-                        try:
-                            self.viewStoreBtn = QtWidgets.QPushButton('檢視Store', parent_for_flush)
-                            self.viewStoreBtn.setObjectName('viewStoreBtn')
-                            self.viewStoreBtn.setMinimumSize(84, 28)
-                            try:
-                                self.viewStoreBtn.setEnabled(False)
-                            except Exception:
-                                logger.exception('Failed to set viewStoreBtn initial disabled state')
-                            gen_layout.addWidget(self.viewStoreBtn)
-                            try:
-                                self.viewStoreBtn.clicked.connect(self._show_question_store_dialog)
-                            except Exception:
-                                logger.exception('Failed to connect viewStoreBtn clicked')
-                        except Exception:
-                            logger.exception('viewStoreBtn: creation or add failed')
-
                     except Exception:
                         logger.exception("gen_layout/flushBtn setup failed")
 
@@ -980,6 +963,33 @@ class CopilotFormUI(QtWidgets.QWidget):
                             title_label.setText('')
                         except Exception:
                             title_label.setPixmap(pix)
+                
+                # 讓 logo 可以被點擊來觸發 _show_question_store_dialog
+                try:
+                    # 創建事件過濾器來處理點擊
+                    class LogoEventFilter(QtCore.QObject):
+                        def __init__(self, parent, callback):
+                            super().__init__(parent)
+                            self.callback = callback
+                        
+                        def eventFilter(self, obj, event):
+                            if event.type() == QtCore.QEvent.MouseButtonPress:
+                                try:
+                                    logger.info("Logo 被點擊 - 觸發檢視Store對話框")
+                                    self.callback()
+                                    return True
+                                except Exception:
+                                    logger.exception("Logo click handler failed")
+                            return False
+                    
+                    # 安裝事件過濾器
+                    self._logo_event_filter = LogoEventFilter(self, self._show_question_store_dialog)
+                    title_label.installEventFilter(self._logo_event_filter)
+                    # 設置游標為手型，表示可點擊
+                    title_label.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+                except Exception:
+                    logger.exception("Failed to make logo clickable")
+                
                 else:
                     # no logo file found; keep existing text
                     logger.info("No logo file found; keeping title text.")
@@ -2163,10 +2173,13 @@ class CopilotFormUI(QtWidgets.QWidget):
                                 pass
 
                             # ensure summary timer exists (will be started when recording starts)
-                            # try:
-                            #     if getattr(self, '_summary_timer', None) is None:
-                            #         self._summary_timer = QtCore.QTimer(self)
-                            #         self._summary_timer.setInterval(60 * 1000)  # 1 minute
+                            try:
+                                if getattr(self, '_summary_timer', None) is None:
+                                    self._summary_timer = QtCore.QTimer(self)
+                                    summary_interval = int(os.environ.get('SUMMARY_INTERVAL_SECONDS', '40'))
+                                    self._summary_timer.setInterval(summary_interval * 1000)
+                            except Exception:
+                                logger.exception("Failed to initialize summary timer")
 
                             try:
                                 # Ensure cleanup runs in the main (GUI) thread to avoid waiting on the current thread.
@@ -2335,6 +2348,7 @@ class CopilotFormUI(QtWidgets.QWidget):
     # 用來除錯用的按鈕, 按下時, 顯示這個目前store裡的內容
     def _show_question_store_dialog(self):
         """Show a modal dialog containing the current `self._question_store` as readable JSON."""
+        logger.info("檢視Store按鈕被按下 - 顯示問題儲存庫對話框")
         try:
             import json
             dlg = QtWidgets.QDialog(self)
