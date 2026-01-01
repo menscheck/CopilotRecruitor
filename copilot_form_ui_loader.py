@@ -1551,6 +1551,7 @@ class CopilotFormUI(QtWidgets.QWidget):
                 logger.exception('Failed to connect followupsReady signal')
 
             def _on_generate_clicked():
+                logger.info("生成按鈕被按下 - 開始產生追問問題")
                 try:
                     # UI: show busy message immediately and disable button
                     try:
@@ -1570,19 +1571,38 @@ class CopilotFormUI(QtWidgets.QWidget):
                         try:
                             # determine question (top row, column 2) if present
                             question = ''
+                            question_id = None
                             try:
                                 if getattr(self, 'tableWidget', None) is not None and self.tableWidget.rowCount() > 0:
+                                    # get question text from column 2
                                     it = self.tableWidget.item(0, 2)
                                     if it is not None:
                                         question = it.text() or ''
+                                    # get question id from column 0's UserRole data
+                                    it_id = self.tableWidget.item(0, 0)
+                                    if it_id is not None:
+                                        question_id = it_id.data(QtCore.Qt.UserRole)
                             except Exception:
                                 logger.exception('Failed to read question from tableWidget')
 
-                            logger.info(f'Generating followups for question: {question}')
+                            logger.info(f'Generating followups for question: {question}, question_id: {question_id}')
 
-                            # conversation: prefer STT realtime, fallback to timeline
-                            conversation = self._question_store['q1']['ai_converted_result']
-                            logger.info(f'conversation for followups: {conversation}')
+                            # conversation: use current question's ai_converted_result from question_store
+                            conversation = ''
+                            try:
+                                if question_id:
+                                    # question_id is a number, need to use q{question_id} format as key
+                                    question_key = f'q{question_id}'
+                                    if question_key in self._question_store:
+                                        conversation = self._question_store[question_key].get('ai_converted_result', '')
+                                        logger.info(f'conversation for followups (from {question_key}): {conversation}')
+                                    else:
+                                        logger.warning(f'{question_key} not found in _question_store, using empty conversation')
+                                else:
+                                    logger.warning(f'question_id is None, using empty conversation')
+                            except Exception:
+                                logger.exception('Failed to retrieve conversation from _question_store')
+                                conversation = ''
 
                             # call the followups generator (use my_llm_call by default)
                             try:
@@ -2692,6 +2712,11 @@ def fetch_suggested_questions(resume_id):
 
 if __name__ == '__main__':
     app = QtWidgets.QApplication([])
+    try:
+        app.setApplicationDisplayName('CoRe')
+        app.setApplicationName('CoRe')
+    except Exception:
+        pass
     # load centralized QSS styles (if present)
     try:
         qss_path = os.path.join(os.path.dirname(__file__), 'styles.qss')
@@ -2716,6 +2741,10 @@ if __name__ == '__main__':
     user_payload = getattr(dlg, 'user_payload', {}) or {}
 
     copilotFormObject = CopilotFormUI()
+    try:
+        copilotFormObject.setWindowTitle('CoRe')
+    except Exception:
+        pass
     # attach credentials and returned payload to the main window for downstream use
     copilotFormObject.username = username
     copilotFormObject.password = password
