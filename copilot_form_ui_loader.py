@@ -2753,6 +2753,8 @@ if __name__ == '__main__':
     except Exception:
         copilotFormObject.user_payload = {}
 
+    # NOTE: Do not open applicant dialog here; will open after main window shows.
+
     # 建立 Azure STT 自動轉錄器（如果環境變數設定正確且 SDK 可用）
     # 存到 azure_transcriber 屬性上以供後續使用
     try:
@@ -2781,4 +2783,9 @@ if __name__ == '__main__':
         logger.warning('azure_stt not available; run without automatic transcriber configuration.')
 
     copilotFormObject.showMaximized()
+    # 在主視窗顯示後再自動開啟選擇應徵者視窗，使用 singleShot 保證在 Qt 事件迴圈啟動後執行
+    try:
+        QtCore.QTimer.singleShot(200, lambda: open_applicant_dialog(copilotFormObject))
+    except Exception:
+        logger.exception('Failed to schedule auto-open of applicant dialog')
     app.exec()
