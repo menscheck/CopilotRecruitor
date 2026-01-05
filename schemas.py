@@ -1,17 +1,16 @@
-from dataclasses import dataclass, field
 from typing import List, Literal, Optional
+from pydantic import BaseModel, Field
 
 SpeakerRole = Literal["interviewer", "candidate"]
 
-@dataclass
-class Utterance:
+
+class Utterance(BaseModel):
     id: str
     speaker: SpeakerRole
     text: str
 
 
-@dataclass
-class InterviewQuestion:
+class InterviewQuestion(BaseModel):
     id: str
     qtype: str
     weight: float
@@ -19,59 +18,72 @@ class InterviewQuestion:
     criteria: List[str]
 
 
-@dataclass
-class FollowUpQuestion:
+class FollowUpQuestion(BaseModel):
     question: str
     reason: str
     question_id: Optional[str] = None
     related_utterance_id: Optional[str] = None
 
 
-# ---- 新版 Answer Quality schema ----
+# ---- 新版 Answer Quality schema (Pydantic) ----
 
-@dataclass
-class DimensionScore:
-    dim_name: str  # "relevance","specificity","reasoning","operability","risk_integrity"
-    score_0_to_4: int
+class DimensionScore(BaseModel):
+    dim_name: str = Field(..., description='relevance,specificity,reasoning,operability,risk_integrity')
+    score_0_to_4: int = Field(..., ge=0, le=4)
     rationale: str = ""
-    evidence: List[str] = field(default_factory=list)
-    evidence_utterance_ids: List[str] = field(default_factory=list)
-    gaps: List[str] = field(default_factory=list)
+    evidence: List[str] = []
+    evidence_utterance_ids: List[str] = []
+    gaps: List[str] = []
 
 
-@dataclass
-class QuestionScore:
+class QuestionScore(BaseModel):
     question_id: str
     max_points: int = 100
 
     raw_dim_total: int = 0          # 0~20
     raw_pct: float = 0.0            # 0~100
 
-    caps_applied: List[str] = field(default_factory=list)
+    caps_applied: List[str] = []
     final_pct: float = 0.0          # 0~100 after caps
-    level: str = ""                 # "優異"/"良好"/"尚可"/"不足"/"偏弱"
+    level: str = ""
 
-    per_dim: List[DimensionScore] = field(default_factory=list)
+    per_dim: List[DimensionScore] = Field(..., min_items=5, max_items=5)
     one_line_summary: str = ""
 
 
-@dataclass
-class InterviewDashboard:
+class InterviewDashboard(BaseModel):
     overall_pct: float = 0.0
     overall_comment: Optional[str] = None
-    question_scores: List[QuestionScore] = field(default_factory=list)
+    question_scores: List[QuestionScore] = []
 
 
-@dataclass
-class InterviewAnalysisResult:
+class InterviewAnalysisResult(BaseModel):
     dashboard: InterviewDashboard
-    # 延伸追問已拆到另一個功能：這裡先保留欄位以兼容舊報表輸出
-    followups: List[FollowUpQuestion] = field(default_factory=list)
-    summary: str = ""  # 50 字內（中性摘要）
+    followups: List[FollowUpQuestion] = []
+    summary: str = ""
 
-@dataclass
-class FollowUpDiagnosis:
+
+class FollowUpDiagnosis(BaseModel):
     issue_type: str
     focus_point: str
     reason: str
     intent: str
+
+
+class DiagnosisResult(BaseModel):
+    redirect_needed: bool = False
+    issue_type: str = ""
+    target_competency: str = ""
+    missing_must_cover: List[str] = []
+    focus_point: str = ""
+    reason: str = ""
+    intent: str = ""
+
+
+class FollowupQuestionsResponse(BaseModel):
+    follow_ups: List[str] = []
+
+
+class MergeSummary(BaseModel):
+    ai_text: str = ""
+    ai_summary: str = ""

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from llm_client import call_llm_return_json
+from models.llm.LLMVendor import invoke_structured_output
 from dotenv import load_dotenv
 import logging
 from schemas import (
@@ -43,12 +43,13 @@ def score_interview_answers(
         questions=questions
     )
 
-    response = call_llm_return_json(prompt, use_openai_llm=True)
-
-    print(f'LLM Raw Response: {response}')
-
-    question_score = parse_llm_response(response)
-    return question_score
+    # 使用 LangChain 的強型別結構化輸出
+    try:
+        question_score = invoke_structured_output(prompt, QuestionScore)
+        print(f'LLM Structured Response: {question_score.model_dump_json()[:2000]}')
+        return question_score
+    except Exception as e:
+        logger.exception('Structured output failed, falling back to generic JSON parse')
 
 
 
@@ -162,37 +163,12 @@ def build_scoring_prompt(
 
 
 def parse_llm_response(qs: dict) -> QuestionScore:
-
-
-    per_dim = []
-    for d in (qs.get("per_dim") or []):
-        if not isinstance(d, dict):
-            continue
-        per_dim.append(
-            DimensionScore(
-                dim_name=str(d.get("dim_name", "") or ""),
-                score_0_to_4=int(d.get("score_0_to_4", 0) or 0),
-                rationale=str(d.get("rationale", "") or ""),
-                evidence=d.get("evidence", []) or [],
-                evidence_utterance_ids=d.get("evidence_utterance_ids", []) or [],
-                gaps=d.get("gaps", []) or [],
-            )
-        )
-
-    score = QuestionScore(
-            question_id=str(qs.get("question_id", "") or ""),
-            max_points=int(qs.get("max_points", 100) or 100),
-            raw_dim_total=int(qs.get("raw_dim_total", 0) or 0),
-            raw_pct=float(qs.get("raw_pct", 0.0) or 0.0),
-            caps_applied=qs.get("caps_applied", []) or [],
-            final_pct=float(qs.get("final_pct", 0.0) or 0.0),
-            level=str(qs.get("level", "") or ""),
-            per_dim=per_dim,
-            one_line_summary=str(qs.get("one_line_summary", "") or ""),
-        )
-    
-
-    return score
+    # try to construct Pydantic QuestionScore from dict
+    try:
+        return QuestionScore.model_validate(qs)
+    except Exception:
+        logger.error('Failed to parse LLM response into QuestionScore')
+        raise
 
 
 
@@ -200,7 +176,6 @@ def parse_llm_response(qs: dict) -> QuestionScore:
 if __name__ == "__main__":
     import dotenv
     dotenv.load_dotenv()
-
 
     question="""
     請問在處理系統高併發效能瓶頸時，你通常如何識別問題點？

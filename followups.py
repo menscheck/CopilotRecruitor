@@ -5,7 +5,8 @@ import re
 from schemas import Utterance, FollowUpQuestion, FollowUpDiagnosis
 import json
 import os
-from llm_client import call_llm_return_json
+from models.llm.LLMVendor import invoke_structured_output, invoke_llm_json_fallback
+from schemas import DiagnosisResult, FollowupQuestionsResponse
 from dotenv import load_dotenv
 import logging
 
@@ -286,28 +287,37 @@ def generate_followups_for_latest_qa(
     )
     _write_debug("answer_diagnosis_prompt=", answer_diagnosis_prompt)
 
-    save_answer_diagnosis_result = call_llm_return_json(answer_diagnosis_prompt, use_openai_llm=True)
+    # try structured output with Pydantic model
+    try:
+        dr: DiagnosisResult = invoke_structured_output(answer_diagnosis_prompt, DiagnosisResult)
+        _write_debug("answer_diagnosis_result=", dr.model_dump_json())
 
-    # answer_diagnosis_result = call_llm(answer_diagnosis_prompt)
-    _write_debug("answer_diagnosis_result=", save_answer_diagnosis_result)
+        redirect_needed = bool(dr.redirect_needed)
+        missing_must_cover = [str(x).strip() for x in (dr.missing_must_cover or []) if str(x).strip()]
 
-    # save_answer_diagnosis_result = _safe_json_obj(answer_diagnosis_result)
-    # if not save_answer_diagnosis_result:
-    #     return []
+        diag = FollowUpDiagnosis(
+            issue_type=str(dr.issue_type or "").strip(),
+            focus_point=str(dr.focus_point or "").strip(),
+            reason=str(dr.reason or "").strip(),
+            intent=str(dr.intent or "").strip(),
+        )
+    except Exception:
+        logger.exception("Structured diagnosis failed, falling back to permissive JSON parse")
+        raw = invoke_llm_json_fallback(answer_diagnosis_prompt)
+        _write_debug("answer_diagnosis_result=", str(raw))
 
-    redirect_needed = bool(save_answer_diagnosis_result.get("redirect_needed", False))
+        redirect_needed = bool(raw.get("redirect_needed", False)) if isinstance(raw, dict) else False
+        missing_must_cover = raw.get("missing_must_cover", []) if isinstance(raw, dict) else []
+        if not isinstance(missing_must_cover, list):
+            missing_must_cover = []
+        missing_must_cover = [str(x).strip() for x in missing_must_cover if str(x).strip()]
 
-    missing_must_cover = save_answer_diagnosis_result.get("missing_must_cover", [])
-    if not isinstance(missing_must_cover, list):
-        missing_must_cover = []
-    missing_must_cover = [str(x).strip() for x in missing_must_cover if str(x).strip()]
-
-    diag = FollowUpDiagnosis(
-        issue_type=str(save_answer_diagnosis_result.get("issue_type", "")).strip(),
-        focus_point=str(save_answer_diagnosis_result.get("focus_point", "")).strip(),
-        reason=str(save_answer_diagnosis_result.get("reason", "")).strip(),
-        intent=str(save_answer_diagnosis_result.get("intent", "")).strip(),
-    )
+        diag = FollowUpDiagnosis(
+            issue_type=str(raw.get("issue_type", "") if isinstance(raw, dict) else "").strip(),
+            focus_point=str(raw.get("focus_point", "") if isinstance(raw, dict) else "").strip(),
+            reason=str(raw.get("reason", "") if isinstance(raw, dict) else "").strip(),
+            intent=str(raw.get("intent", "") if isinstance(raw, dict) else "").strip(),
+        )
 
     # ✅ 重要：redirect 情境不應因 focus_point 空而放棄
     if (not redirect_needed) and (len(diag.focus_point) < 2):
@@ -330,15 +340,20 @@ def generate_followups_for_latest_qa(
     _write_debug("followup_question_prompt=", followup_question_prompt)
 
     # followup_question = call_llm(followup_question_prompt)
-    save_followup_question = call_llm_return_json(followup_question_prompt, use_openai_llm=True)
-
-    _write_debug("followup_question=", save_followup_question)
-
-    # save_followup_question = _safe_json_obj(followup_question) or {}
-
-    qs = save_followup_question.get("follow_ups", [])
-    if not isinstance(qs, list):
-        qs = []
+    # try structured output for follow-up questions
+    try:
+        fq: FollowupQuestionsResponse = invoke_structured_output(followup_question_prompt, FollowupQuestionsResponse)
+        _write_debug("followup_question=", fq.model_dump_json())
+        qs = fq.follow_ups or []
+        if not isinstance(qs, list):
+            qs = []
+    except Exception:
+        logger.exception("Structured followup generation failed, falling back to permissive JSON parse")
+        raw_fq = invoke_llm_json_fallback(followup_question_prompt)
+        _write_debug("followup_question=", str(raw_fq))
+        qs = raw_fq.get("follow_ups", []) if isinstance(raw_fq, dict) else []
+        if not isinstance(qs, list):
+            qs = []
 
     out: List[FollowUpQuestion] = []
     for q in qs[:num_questions]:

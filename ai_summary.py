@@ -1,10 +1,11 @@
 # https://docs.cloud.google.com/vertex-ai/generative-ai/docs/samples/googlegenaisdk-textgen-transcript-with-gcs-audio?hl=zh_tw
 # 使用 Google GenAI SDK 對 網路上的MP3 音訊檔進行轉錄
 import json
-from llm_client import call_llm_return_json
 from dotenv import load_dotenv
 import logging
 import os
+from models.llm.LLMVendor import invoke_structured_output, invoke_llm_json_fallback
+from schemas import MergeSummary
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
@@ -25,18 +26,30 @@ def merge_text_and_summary(transcrib_text: str, mp3_text: str, use_azure: bool =
     產出的格式
     {{
         "ai_text" : 合併後的文字稿,
-        "ai_summary" : 重點摘要
+        "ai_summary" : 300字以內的重點摘要, 最好用條列式呈現, 每一點要換行
     }}
     """
+    prompt = prompt_template.format(transcrib_text=transcrib_text, genai_text=mp3_text)
+    # try structured output
     try:
-        prompt = prompt_template.format(transcrib_text=transcrib_text, genai_text=mp3_text)
-        clean_json = call_llm_return_json(prompt, use_openai_llm=use_azure)
-        print(clean_json)
-        
-        return clean_json
-    except Exception as e:
-        logger.exception("GenAI 呼叫失敗".format(e))
-        return None
+        res: MergeSummary = invoke_structured_output(prompt, MergeSummary)
+        logger.info("Structured merge result obtained")
+        return res.model_dump()
+    except Exception:
+        logger.exception("Structured merge failed, falling back to permissive JSON parse")
+        try:
+            raw = invoke_llm_json_fallback(prompt)
+            # raw could be dict or string
+            if isinstance(raw, dict):
+                return raw
+            if isinstance(raw, str):
+                try:
+                    return json.loads(raw)
+                except Exception:
+                    return None
+        except Exception:
+            logger.exception("Fallback merge call also failed")
+            return None
 
 
 if __name__ == "__main__":
